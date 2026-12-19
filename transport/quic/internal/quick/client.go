@@ -11,6 +11,10 @@ import (
 // Dial creates a new QUIC connection
 // it returns once the connection is established and secured with forward-secure keys
 func Dial(addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (net.Conn, error) {
+	return DialContext(context.Background(), addr, tlsConfig, quicConfig)
+}
+
+func DialContext(ctx context.Context, addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (net.Conn, error) {
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
@@ -20,20 +24,27 @@ func Dial(addr string, tlsConfig *tls.Config, quicConfig *quic.Config) (net.Conn
 		return nil, err
 	}
 
-	// DialAddr returns once a forward-secure connection is established
-	quicSession, err := quic.Dial(context.Background(), udpConn, udpAddr, tlsConfig, quicConfig)
+	if tlsConfig != nil && tlsConfig.ServerName == "" {
+		tlsConfig = tlsConfig.Clone()
+		tlsConfig.ServerName, _, _ = net.SplitHostPort(addr)
+	}
+	quicSession, err := quic.Dial(ctx, udpConn, udpAddr, tlsConfig, quicConfig)
 	if err != nil {
+		_ = udpConn.Close()
 		return nil, err
 	}
 
-	stream, err := quicSession.OpenStreamSync(context.Background())
+	stream, err := quicSession.OpenStreamSync(ctx)
 	if err != nil {
+		_ = quicSession.CloseWithError(0, "")
+		_ = udpConn.Close()
 		return nil, err
 	}
 
 	return &Conn{
-		conn:   udpConn,
-		qconn:  quicSession,
-		stream: stream,
+		conn:       udpConn,
+		ownsSocket: true,
+		qconn:      quicSession,
+		stream:     stream,
 	}, nil
 }

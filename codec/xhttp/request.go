@@ -21,9 +21,14 @@ func (*requestCodec) HandleRead(ctx netty.InboundContext, message netty.Message)
 		for {
 			request, err := http.ReadRequest(bufReader)
 			utils.Assert(err)
-			// TODO: replace request context by the channel context
-			//
+			request = request.WithContext(ctx.Channel().Context())
+			request.RemoteAddr = ctx.Channel().RemoteAddr()
+			body := request.Body
 			ctx.HandleRead(request)
+			// Drain unread request data before parsing the next request.
+			if !request.Close {
+				utils.Assert(body.Close())
+			}
 			// Close indicates whether to close the connection after
 			// replying to this request
 			if request.Close {
@@ -33,15 +38,5 @@ func (*requestCodec) HandleRead(ctx netty.InboundContext, message netty.Message)
 		}
 	default:
 		ctx.HandleRead(message)
-	}
-}
-
-func (*requestCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {
-
-	switch r := message.(type) {
-	case *http.Request:
-		utils.Assert(r.Write(ctx.Channel().Writer()))
-	default:
-		ctx.HandleWrite(message)
 	}
 }

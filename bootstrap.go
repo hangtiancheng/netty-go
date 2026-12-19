@@ -36,7 +36,7 @@ func NewBootstrap(option ...Option) Bootstrap {
 		executor:         AsyncExecutor(),
 		holder:           NewChannelHolder(128),
 	}
-	opts.bootstrapCtx, opts.bootstrapCancel = context.WithCancel(context.Background())
+	opts.bootstrapCtx, opts.bootstrapCancel = context.WithCancelCause(context.Background())
 
 	for i := range option {
 		option[i](opts)
@@ -56,9 +56,28 @@ func (bs *bootstrap) Context() context.Context {
 	return bs.bootstrapCtx
 }
 
+// transport.WithContext can supply an independent cancellation tree.
+// Keep its values and deadlines while still honoring bootstrap shutdown.
+func (bs *bootstrap) linkContext(ctx context.Context) (context.Context, func()) {
+	if ctx.Done() == bs.Context().Done() {
+		return ctx, nil
+	}
+	linked, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(bs.Context(), func() { cancel(context.Cause(bs.Context())) })
+	return linked, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
 // ServeChannel to serve channel
 func (bs *bootstrap) ServeChannel(ctx context.Context, transport transport.Transport, attachment Attachment, childChannel bool) Channel {
 
+	ctx, release := bs.linkContext(ctx)
+	return bs.serveChannel(ctx, transport, attachment, childChannel, release)
+}
+
+func (bs *bootstrap) serveChannel(ctx context.Context, tr transport.Transport, attachment Attachment, childChannel bool, release func()) Channel {
 	// create a new pipeline
 	pl := bs.pipelineFactory()
 
@@ -66,7 +85,10 @@ func (bs *bootstrap) ServeChannel(ctx context.Context, transport transport.Trans
 	cid := bs.channelIDFactory()
 
 	// create a channel
-	ch := bs.channelFactory(cid, ctx, pl, transport, bs.executor)
+	ch := bs.channelFactory(cid, ctx, pl, tr, bs.executor)
+	if release != nil {
+		context.AfterFunc(ch.Context(), release)
+	}
 
 	// set the attachment if necessary
 	if nil != attachment {
@@ -74,10 +96,12 @@ func (bs *bootstrap) ServeChannel(ctx context.Context, transport transport.Trans
 	}
 
 	// initialization pipeline
+	init := bs.clientInitializer
 	if childChannel {
-		bs.childInitializer(ch)
-	} else {
-		bs.clientInitializer(ch)
+		init = bs.childInitializer
+	}
+	if init != nil {
+		init(ch)
 	}
 
 	// add a first handler for connection managed.
@@ -98,21 +122,41 @@ func (bs *bootstrap) Connect(url string, option ...transport.Option) (Channel, e
 		return nil, err
 	}
 
+	if bs.Context().Err() != nil {
+		return nil, ErrServerClosed
+	}
+	if err := options.Context.Err(); err != nil {
+		return nil, err
+	}
+	var release func()
+	options.Context, release = bs.linkContext(options.Context)
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	// connect to remote endpoint
 	t, err := bs.transportFactory.Connect(options)
 	if nil != err {
 		return nil, err
 	}
 
+	if bs.Context().Err() != nil {
+		_ = t.Close()
+		return nil, ErrServerClosed
+	}
+	if err := options.Context.Err(); err != nil {
+		_ = t.Close()
+		return nil, err
+	}
 	// serve client transport
-	return bs.ServeChannel(options.Context, t, options.Attachment, false), nil
+	ch := bs.serveChannel(options.Context, t, options.Attachment, false, release)
+	release = nil // the channel now owns the cancellation hook
+	return ch, nil
 }
 
 // Listen to the address with options
 func (bs *bootstrap) Listen(url string, option ...transport.Option) Listener {
-	if _, ok := bs.listeners.Load(url); ok {
-		panic(fmt.Errorf("duplicate listener: %s", url))
-	}
 	l := &listener{bs: bs, url: url, option: option}
 	if _, loaded := bs.listeners.LoadOrStore(url, l); loaded {
 		panic(fmt.Errorf("duplicate listener: %s", url))
@@ -123,7 +167,7 @@ func (bs *bootstrap) Listen(url string, option ...transport.Option) Listener {
 // Shutdown the bootstrap
 func (bs *bootstrap) Shutdown() {
 	// all channels will be canceled.
-	bs.bootstrapCancel()
+	bs.bootstrapCancel(ErrServerClosed)
 
 	// close all listener
 	bs.listeners.Range(func(key, value any) bool {
@@ -135,11 +179,6 @@ func (bs *bootstrap) Shutdown() {
 	if nil != bs.holder {
 		bs.holder.CloseAll(ErrServerClosed)
 	}
-}
-
-// removeListener close the listener with url
-func (bs *bootstrap) removeListener(url string) {
-	bs.listeners.Delete(url)
 }
 
 type Listener interface {
@@ -160,33 +199,69 @@ type listener struct {
 	option   []transport.Option
 	options  *transport.Options
 	acceptor transport.Acceptor
+	mu       sync.Mutex
+	closed   bool
+	stop     func()
 }
 
 // Acceptor returned the acceptor
 func (l *listener) Acceptor() transport.Acceptor {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	return l.acceptor
 }
 
 // Acquire listen announces on the local network address
 func (l *listener) Acquire() error {
-	if nil != l.acceptor {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.bs.Context().Err() != nil {
+		return ErrServerClosed
+	}
+	if l.acceptor != nil {
 		return nil
 	}
-
-	var err error
-	if l.options, err = transport.ParseOptions(l.bs.Context(), l.url, l.option...); nil != err {
+	opts, err := transport.ParseOptions(l.bs.Context(), l.url, l.option...)
+	if err != nil {
 		return err
 	}
-
-	if l.acceptor, err = l.bs.transportFactory.Listen(l.options); nil != err {
+	if opts.Context.Err() != nil {
+		return ErrServerClosed
+	}
+	// Closing a listener must not cancel channels already accepted by it.
+	listenOpts := *opts
+	var release func()
+	listenOpts.Context, release = l.bs.linkContext(opts.Context)
+	a, err := l.bs.transportFactory.Listen(&listenOpts)
+	if err != nil {
+		if release != nil {
+			release()
+		}
 		return err
+	}
+	l.options, l.acceptor = opts, a
+	stop := context.AfterFunc(listenOpts.Context, func() { _ = l.Close() })
+	l.stop = func() {
+		stop()
+		if release != nil {
+			release()
+		}
 	}
 	return nil
 }
 
 // Close listener
 func (l *listener) Close() error {
-	l.bs.removeListener(l.url)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	l.closed = true
+	defer l.bs.listeners.CompareAndDelete(l.url, l)
+	if l.stop != nil {
+		l.stop()
+	}
 	if l.acceptor != nil {
 		return l.acceptor.Close()
 	}
@@ -195,23 +270,24 @@ func (l *listener) Close() error {
 
 // Sync accept new transport from listener
 func (l *listener) Sync() error {
-
-	if err := l.Acquire(); nil != err {
+	if err := l.Acquire(); err != nil {
 		return err
 	}
-
+	// Acquire publishes immutable options and acceptor. Never hold mu in Accept.
 	for {
-		// accept the transport
 		t, err := l.acceptor.Accept()
-		if nil != err {
-			select {
-			case <-l.options.Context.Done():
-				return ErrServerClosed
-			default:
-				return err
+		l.mu.Lock()
+		closed := l.closed || l.options.Context.Err() != nil || l.bs.Context().Err() != nil
+		l.mu.Unlock()
+		if closed {
+			if t != nil {
+				_ = t.Close()
 			}
+			return ErrServerClosed
 		}
-
+		if err != nil {
+			return err
+		}
 		l.bs.ServeChannel(l.options.Context, t, l.options.Attachment, true)
 	}
 }

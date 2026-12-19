@@ -2,7 +2,6 @@ package transport
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -52,15 +51,12 @@ func ParseOptions(ctx context.Context, url string, options ...Option) (*Options,
 // withAddress for server listener or client dialer
 func withAddress(address string) Option {
 	return func(options *Options) (err error) {
-		if options.Address, err = url.Parse(address); nil != err {
-			// compatible host:port
-			switch {
-			case strings.Contains(err.Error(), "cannot contain colon"):
-				options.Address, err = url.Parse(fmt.Sprintf("//%s", address))
-			case strings.Contains(err.Error(), "missing protocol scheme"):
-				options.Address, err = url.Parse(fmt.Sprintf("//%s", address))
-			}
+		// A bare hostname such as localhost:8080 otherwise parses as an
+		// opaque URL whose scheme is "localhost".
+		if !strings.Contains(strings.SplitN(address, "?", 2)[0], "://") && !strings.HasPrefix(address, "/") && strings.Contains(address, ":") {
+			address = "//" + address
 		}
+		options.Address, err = url.Parse(address)
 		// default path: /
 		if options.Address != nil && "" == options.Address.Path {
 			options.Address.Path = "/"

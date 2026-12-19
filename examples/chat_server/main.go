@@ -65,6 +65,6 @@ func (chatHandler) HandleRead(ctx netty.InboundContext, message netty.Message) {
 }
 
 func (chatHandler) HandleInactive(ctx netty.InactiveContext, ex netty.Exception) {
-	fmt.Printf("child connection closed: %s %s\n", ctx.Channel().RemoteAddr(), ex.Error())
+	fmt.Printf("child connection closed: %s %v\n", ctx.Channel().RemoteAddr(), ex)
 	ctx.HandleInactive(ex)
 }

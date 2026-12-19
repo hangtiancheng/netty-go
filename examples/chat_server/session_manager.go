@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/hangtiancheng/netty-go"
@@ -43,10 +45,14 @@ func (s *sessionManager) Context(id int64) netty.HandlerContext {
 
 func (s *sessionManager) ForEach(fn func(netty.HandlerContext) bool) {
 	s._mutex.RLock()
-	defer s._mutex.RUnlock()
+	// A failed broadcast can synchronously remove a session.
+	sessions := slices.Collect(maps.Values(s._sessions))
+	s._mutex.RUnlock()
 
-	for _, ctx := range s._sessions {
-		fn(ctx)
+	for _, ctx := range sessions {
+		if !fn(ctx) {
+			return
+		}
 	}
 }
 

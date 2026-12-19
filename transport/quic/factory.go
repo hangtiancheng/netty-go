@@ -26,7 +26,7 @@ func (qf *quicFactory) Connect(options *transport.Options) (transport.Transport,
 
 	quicOptions := FromContext(options.Context, DefaultOptions)
 
-	conn, err := quick.Dial(options.Address.Host, quicOptions.TLS, quicOptions.Config)
+	conn, err := quick.DialContext(options.Context, options.Address.Host, quicOptions.TLS, quicOptions.Config)
 	if nil != err {
 		return nil, err
 	}
@@ -47,7 +47,7 @@ func (qf *quicFactory) Listen(options *transport.Options) (transport.Acceptor, e
 
 	quicOptions := FromContext(options.Context, DefaultOptions)
 
-	l, err := quick.Listen("udp", options.AddressWithoutHost(), quicOptions.TLS, quicOptions.Config)
+	l, err := quick.Listen("udp", options.Address.Host, quicOptions.TLS, quicOptions.Config)
 	if nil != err {
 		return nil, err
 	}
@@ -76,9 +76,5 @@ func (q *quicAcceptor) Accept() (transport.Transport, error) {
 }
 
 func (q *quicAcceptor) Close() error {
-	if q.listener != nil {
-		defer func() { q.listener = nil }()
-		return q.listener.Close()
-	}
-	return nil
+	return q.listener.Close()
 }

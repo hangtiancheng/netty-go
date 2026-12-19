@@ -47,7 +47,7 @@ func (f *tcpFactory) Listen(options *transport.Options) (transport.Acceptor, err
 		return nil, err
 	}
 
-	l, err := net.Listen(options.Address.Scheme, options.AddressWithoutHost())
+	l, err := net.Listen(options.Address.Scheme, options.Address.Host)
 	if nil != err {
 		return nil, err
 	}

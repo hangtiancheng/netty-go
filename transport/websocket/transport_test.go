@@ -284,3 +284,94 @@ func TestFactoryAcceptor(t *testing.T) {
 		t.Fatalf("accepted payload = %q, %v", got, err)
 	}
 }
+
+func TestListenersCanShareServeMux(t *testing.T) {
+	opts := testOptions()
+	for range 2 {
+		options, err := transport.ParseOptions(t.Context(), "ws://127.0.0.1:0/echo", WithOptions(opts))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := New().Listen(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = a.Close() })
+	}
+}
+
+func TestConcurrentReads(t *testing.T) {
+	server, client := transportPair(t, testOptions(), testOptions(), false)
+	const count = 8
+	for i := range count {
+		if _, err := client.Write([]byte{byte('a' + i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each transport Read should consume at most one message. Gorilla
+	// may return the EOF for a message in a separate Read.
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range count {
+		wg.Go(func() {
+			<-start
+			for {
+				var b [1]byte
+				n, err := server.Read(b[:])
+				if err != nil && err != io.EOF {
+					t.Error(err)
+					return
+				}
+				if n > 0 {
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+}
+
+func TestMuxPrecedence(t *testing.T) {
+	opts := testOptions()
+	opts.ServeMux.HandleFunc("GET /health/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "ok" {
+			t.Error("path value lost")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	opts.ServeMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	opts.Routers = []string{"/", "/echo"}
+	o, err := transport.ParseOptions(t.Context(), "ws://127.0.0.1:0", WithOptions(opts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New().Listen(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	addr := a.(*wsAcceptor).httpServer.Addr
+	resp, err := http.Get("http://" + addr + "/health/ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Errorf("HTTP status %v", resp.Status)
+	}
+	// Even a valid upgrade request cannot bypass a more specific HTTP route.
+	if c, resp, err := ws.DefaultDialer.Dial("ws://"+addr+"/health/ok", nil); err == nil {
+		c.Close()
+		t.Fatal("upgrade captured the HTTP route")
+	} else if resp == nil || resp.StatusCode != 204 {
+		t.Fatalf("health upgrade response %v, %v", resp, err)
+	}
+	for _, path := range []string{"/echo", "/other"} {
+		c, _, err := ws.DefaultDialer.Dial("ws://"+addr+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+}

@@ -27,7 +27,7 @@ type byteReader struct {
 
 func (r *byteReader) ReadByte() (byte, error) {
 	var buff = [1]byte{}
-	_, err := r.Read(buff[:])
+	_, err := io.ReadFull(r.Reader, buff[:])
 	return buff[0], err
 }
 
@@ -113,11 +113,8 @@ type ByteStealer struct {
 }
 
 func (s *ByteStealer) Write(p []byte) (n int, err error) {
-	if nil == s.Data {
-		s.Data = p[0:len(p):len(p)]
-	} else {
-		s.Data = append(s.Data, p...)
-	}
+	// WriterTo may reuse p as soon as Write returns.
+	s.Data = append(s.Data, p...)
 	return len(p), nil
 }
 

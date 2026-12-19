@@ -35,3 +35,10 @@ func TestSchemes(t *testing.T) {
 	}
 
 }
+
+func TestParseBareHostname(t *testing.T) {
+	o, err := ParseOptions(t.Context(), "localhost:8080/chat?q=1")
+	if err != nil || o.Address.Host != "localhost:8080" || o.Address.Path != "/chat" || o.Address.Scheme != "" || o.Address.RawQuery != "q=1" {
+		t.Fatalf("address = %+v, err = %v", o.Address, err)
+	}
+}

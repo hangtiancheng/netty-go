@@ -2,6 +2,7 @@ package format
 
 import (
 	"encoding/json"
+	"io"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec"
@@ -43,12 +44,35 @@ func (j *jsonCodec) HandleRead(ctx netty.InboundContext, message netty.Message) 
 		jsonDecoder.DisallowUnknownFields()
 	}
 
-	// decode to map
-	var object = make(map[string]any)
-	utils.Assert(jsonDecoder.Decode(&object))
+	for {
+		var object map[string]any
+		utils.Assert(jsonDecoder.Decode(&object))
+		ctx.HandleRead(object)
+		if ch := ctx.Channel(); ch != nil && !ch.IsActive() {
+			return
+		}
+		if !hasBufferedJSON(jsonDecoder) {
+			return
+		}
+	}
+}
 
-	// post object
-	ctx.HandleRead(object)
+// A decoder can read into the next object. Reuse it for that object, but
+// never block waiting for more bytes after a complete value and whitespace.
+func hasBufferedJSON(decoder *json.Decoder) bool {
+	r := utils.NewByteReader(decoder.Buffered())
+	for {
+		b, err := r.ReadByte()
+		if err == io.EOF {
+			return false
+		}
+		utils.Assert(err)
+		switch b {
+		case ' ', '\t', '\r', '\n':
+		default:
+			return true
+		}
+	}
 }
 
 func (j *jsonCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {

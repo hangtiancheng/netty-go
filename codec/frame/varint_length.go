@@ -2,7 +2,6 @@ package frame
 
 import (
 	"encoding/binary"
-	"io"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec"
@@ -34,7 +33,7 @@ func (v *varintLengthFieldCodec) HandleRead(ctx netty.InboundContext, message ne
 	utils.AssertIf(frameLength > uint64(v.maxFrameLength),
 		"frame length too large, frameLength(%d) > maxFrameLength(%d)", frameLength, v.maxFrameLength)
 
-	ctx.HandleRead(io.LimitReader(reader, int64(frameLength)))
+	ctx.HandleRead(readFrame(reader, int64(frameLength)))
 }
 
 func (v *varintLengthFieldCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {

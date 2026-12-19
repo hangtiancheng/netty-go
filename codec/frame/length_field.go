@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"io/ioutil"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec"
@@ -25,7 +24,7 @@ func LengthFieldCodec(
 	utils.AssertIf(lengthFieldOffset < 0, "lengthFieldOffset must be a non-negative integer")
 	utils.AssertIf(initialBytesToStrip < 0, "initialBytesToStrip must be a non-negative integer")
 	utils.AssertIf(lengthFieldLength != 1 && lengthFieldLength != 2 &&
-		lengthFieldLength != 4 && lengthFieldLength != 8, "lengthFieldLength must be either 1, 2, 3, 4, or 8")
+		lengthFieldLength != 4 && lengthFieldLength != 8, "lengthFieldLength must be either 1, 2, 4, or 8")
 	utils.AssertIf(lengthFieldOffset > maxFrameLength-lengthFieldLength,
 		"maxFrameLength must be equal to or greater than lengthFieldOffset + lengthFieldLength")
 
@@ -75,7 +74,8 @@ func (l *lengthFieldCodec) HandleRead(ctx netty.InboundContext, message netty.Me
 
 	utils.AssertIf(frameLength < 0, "negative pre-adjustment length field: %d", frameLength)
 
-	frameLength += int64(l.lengthAdjustment + lengthFieldEndOffset)
+	frameLength += int64(l.lengthAdjustment)
+	frameLength += int64(lengthFieldEndOffset)
 
 	utils.AssertIf(frameLength < int64(lengthFieldEndOffset),
 		"Adjusted frame length (%d) is less than lengthFieldEndOffset: %d", frameLength, lengthFieldEndOffset)
@@ -86,16 +86,17 @@ func (l *lengthFieldCodec) HandleRead(ctx netty.InboundContext, message netty.Me
 	utils.AssertIf(int64(l.initialBytesToStrip) > frameLength,
 		"Adjusted frame length (%d) is less than initialBytesToStrip: %d", frameLength, l.initialBytesToStrip)
 
+	body := readFrame(reader, frameLength-int64(lengthFieldEndOffset))
 	frameReader := io.MultiReader(
 		// lengthFieldOffset + lengthFieldLength
 		bytes.NewReader(headerBuffer),
 		// frameLength - len(headerBuffer)
-		io.LimitReader(reader, frameLength-int64(lengthFieldEndOffset)),
+		body,
 	)
 
 	// strip bytes
 	if l.initialBytesToStrip > 0 {
-		n, err := io.CopyN(ioutil.Discard, frameReader, int64(l.initialBytesToStrip))
+		n, err := io.CopyN(io.Discard, frameReader, int64(l.initialBytesToStrip))
 		utils.AssertIf(nil != err || int64(l.initialBytesToStrip) != n, "initialBytesToStrip: %d -> %d, %w", l.initialBytesToStrip, n, err)
 	}
 
@@ -119,6 +120,7 @@ func unpackFieldLength(byteOrder binary.ByteOrder, fieldLen int, buff []byte) (f
 }
 
 func packFieldLength(byteOrder binary.ByteOrder, fieldLen int, dataLen int64) []byte {
+	utils.AssertIf(dataLen < 0 || uint64(dataLen)>>(8*fieldLen) != 0, "length %d does not fit in %d bytes", dataLen, fieldLen)
 	lengthBuff := make([]byte, fieldLen)
 	switch fieldLen {
 	case 1:

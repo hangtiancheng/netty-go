@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"sync"
 
 	"github.com/quic-go/quic-go"
 )
@@ -11,6 +12,10 @@ import (
 type listener struct {
 	conn       *net.UDPConn
 	quicServer *quic.Listener
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	ready      chan *Conn
+	once       sync.Once
 }
 
 var _ net.Listener = &listener{}
@@ -28,40 +33,57 @@ func Listen(network, laddr string, tlsConfig *tls.Config, quicConfig *quic.Confi
 
 	ln, err := quic.Listen(conn, tlsConfig, quicConfig)
 	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
-	return &listener{
-		conn:       conn,
-		quicServer: ln,
-	}, nil
+	ctx, cancel := context.WithCancelCause(context.Background())
+	s := &listener{conn: conn, quicServer: ln, ctx: ctx, cancel: cancel, ready: make(chan *Conn)}
+	go s.acceptLoop()
+	return s, nil
 }
 
-// Accept waits for and returns the next connection to the listener.
+// Opening a stream is only visible to the server after the first write.
+// Wait for that write independently for each established session.
+func (s *listener) acceptLoop() {
+	for {
+		session, err := s.quicServer.Accept(s.ctx)
+		if err != nil {
+			s.cancel(err)
+			return
+		}
+		go s.awaitStream(session)
+	}
+}
+
+func (s *listener) awaitStream(session *quic.Conn) {
+	stream, err := session.AcceptStream(s.ctx)
+	if err == nil {
+		select {
+		case s.ready <- &Conn{conn: s.conn, qconn: session, stream: stream}:
+			return
+		case <-session.Context().Done():
+		case <-s.ctx.Done():
+		}
+	}
+	_ = session.CloseWithError(0, "")
+}
+
 func (s *listener) Accept() (net.Conn, error) {
-	conn, err := s.quicServer.Accept(context.Background())
-	if err != nil {
-		return nil, err
+	select {
+	case c := <-s.ready:
+		return c, nil
+	case <-s.ctx.Done():
+		return nil, context.Cause(s.ctx)
 	}
-	stream, err := conn.AcceptStream(context.Background())
-	if err != nil {
-		return nil, err
-	}
-
-	qconn := &Conn{
-		conn:   s.conn,
-		qconn:  conn,
-		stream: stream,
-	}
-	if err != nil {
-		return nil, err
-	}
-	return qconn, nil
 }
 
-// Close closes the listener.
-// Any blocked Accept operations will be unblocked and return errors.
-func (s *listener) Close() error {
-	return s.quicServer.Close()
+func (s *listener) Close() (err error) {
+	s.once.Do(func() {
+		s.cancel(net.ErrClosed)
+		err = s.quicServer.Close()
+		_ = s.conn.Close()
+	})
+	return
 }
 
 // Addr returns the listener's network address.

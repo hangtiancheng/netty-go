@@ -17,12 +17,16 @@ type simpleRedisConsole struct {
 func (s *simpleRedisConsole) HandleActive(ctx netty.ActiveContext) {
 	fmt.Println("connected")
 
+	s.respChan = make(chan *resp.Resp, 1)
 	go s.attachConsole(ctx)
 	ctx.HandleActive()
 }
 
 func (s *simpleRedisConsole) HandleRead(ctx netty.InboundContext, message netty.Message) {
-	s.respChan <- message.(*resp.Resp)
+	select {
+	case s.respChan <- message.(*resp.Resp):
+	case <-ctx.Channel().Context().Done():
+	}
 }
 
 func (s *simpleRedisConsole) HandleInactive(ctx netty.InactiveContext, ex netty.Exception) {
@@ -33,8 +37,7 @@ func (s *simpleRedisConsole) HandleInactive(ctx netty.InactiveContext, ex netty.
 
 func (s *simpleRedisConsole) attachConsole(ctx netty.HandlerContext) {
 
-	s.respChan = make(chan *resp.Resp, 1)
-
+	defer ctx.Close(nil)
 	fmt.Print(ctx.Channel().RemoteAddr(), ">")
 
 	stdin := bufio.NewScanner(os.Stdin)
@@ -61,7 +64,12 @@ func (s *simpleRedisConsole) attachConsole(ctx netty.HandlerContext) {
 				ctx.Write(cmds)
 
 				// print response
-				reply := <-s.respChan
+				var reply *resp.Resp
+				select {
+				case reply = <-s.respChan:
+				case <-ctx.Channel().Context().Done():
+					return
+				}
 
 				switch {
 				case reply.Null:

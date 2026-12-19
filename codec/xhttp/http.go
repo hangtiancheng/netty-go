@@ -11,7 +11,7 @@ import (
 
 // ClientCodec create a http client codec
 func ClientCodec() codec.Codec {
-	return codec.Combine("http-client-codec", new(responseCodec), new(requestCodec))
+	return new(clientCodec)
 }
 
 // ServerCodec create a http server codec
@@ -40,11 +40,13 @@ func (h *handlerAdapter) HandleRead(ctx netty.InboundContext, message netty.Mess
 	switch r := message.(type) {
 	case *http.Request:
 		// create a response writer
-		writer := NewResponseWriter(r, ctx.Channel().Writer())
-		// flush response
-		defer writer.Flush()
-		// serve the http request
+		writer := newResponseWriter(r, ctx.Channel().Writer())
+		// Don't turn a handler panic into a successful empty response.
+		defer writer.release()
 		h.handler.ServeHTTP(writer, r)
+		if err := writer.Close(); err != nil {
+			ctx.Close(err)
+		}
 	default:
 		utils.Assert(fmt.Errorf("unrecognized type: %T", message))
 	}

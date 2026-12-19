@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httputil"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -18,14 +20,20 @@ type ResponseWriter interface {
 
 var bufioWriterPool sync.Pool
 
-// NewResponseWriter create a http response writer
+// NewResponseWriter creates an HTTP response writer. Flush may be called
+// repeatedly. Call Close via io.Closer to finish the response and release
+// the buffer. Handler does this automatically.
 func NewResponseWriter(request *http.Request, writer io.Writer) ResponseWriter {
 
+	return newResponseWriter(request, writer)
+}
+
+func newResponseWriter(request *http.Request, writer io.Writer) *responseWriter {
 	var bufWriter *bufio.Writer
 	if value := bufioWriterPool.Get(); value != nil {
 		bufWriter = value.(*bufio.Writer)
 	} else {
-		bufWriter = bufio.NewWriterSize(writer, 2048)
+		bufWriter = bufio.NewWriterSize(nil, 2048)
 	}
 
 	// reset writer
@@ -38,12 +46,14 @@ func NewResponseWriter(request *http.Request, writer io.Writer) ResponseWriter {
 }
 
 type responseWriter struct {
-	request     *http.Request
-	statusCode  int
-	writer      *bufio.Writer
-	header      http.Header
-	wroteHeader bool
-	chunkWriter io.WriteCloser
+	request         *http.Request
+	writer          *bufio.Writer
+	header          http.Header
+	wroteHeader     bool
+	chunkWriter     io.WriteCloser
+	noBody          bool
+	length, written int64
+	trailers        []string
 }
 
 func (r *responseWriter) Request() *http.Request {
@@ -59,76 +69,139 @@ func (r *responseWriter) Header() http.Header {
 }
 
 func (r *responseWriter) WriteHeader(statusCode int) {
-	if !r.wroteHeader {
-		r.wroteHeader = true
-		r.statusCode = statusCode
-		fmt.Fprintf(r.writer, "HTTP/%d.%d %d OK\r\n", r.request.ProtoMajor, r.request.ProtoMinor, statusCode)
-		for key, values := range r.Header() {
-			for _, value := range values {
-				fmt.Fprintf(r.writer, "%s: %s\r\n", key, value)
+	if r.wroteHeader || r.writer == nil {
+		return
+	}
+	header := r.Header().Clone()
+	if informational(statusCode) {
+		header.Del("Content-Length")
+		header.Del("Transfer-Encoding")
+		r.writeHeader(statusCode, header)
+		_ = r.writer.Flush()
+		return
+	}
+	r.wroteHeader = true
+	r.noBody = statusCode < 200 || statusCode == http.StatusNoContent || statusCode == http.StatusNotModified
+	head := r.request.Method == http.MethodHead
+	r.length = -1
+	if r.noBody || head {
+		header.Del("Transfer-Encoding")
+		if statusCode == http.StatusNoContent || statusCode < 200 {
+			header.Del("Content-Length")
+		}
+	} else {
+		if value := header.Get("Content-Length"); value != "" {
+			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
+				r.length = n
+			} else {
+				header.Del("Content-Length")
 			}
 		}
-		fmt.Fprint(r.writer, "\r\n")
-
-		if r.Header().Get("Transfer-Encoding") == "chunked" {
+		chunked := strings.EqualFold(header.Get("Transfer-Encoding"), "chunked")
+		if !r.request.ProtoAtLeast(1, 1) {
+			header.Del("Transfer-Encoding")
+			chunked = false
+		}
+		if chunked || (r.length < 0 && r.request.ProtoAtLeast(1, 1) && !r.request.Close) {
+			header.Del("Content-Length")
+			header.Set("Transfer-Encoding", "chunked")
+			r.length = -1
 			r.chunkWriter = httputil.NewChunkedWriter(r.writer)
+			for _, line := range header.Values("Trailer") {
+				for _, key := range strings.Split(line, ",") {
+					key = http.CanonicalHeaderKey(strings.TrimSpace(key))
+					header.Del(key)
+					r.trailers = append(r.trailers, key)
+				}
+			}
+		} else if r.length < 0 {
+			r.request.Close = true
 		}
 	}
+	if r.request.Close || strings.EqualFold(header.Get("Connection"), "close") {
+		header.Set("Connection", "close")
+		r.request.Close = true
+	}
+	r.writeHeader(statusCode, header)
+}
+
+func informational(code int) bool {
+	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
+}
+
+func (r *responseWriter) writeHeader(statusCode int, header http.Header) {
+	fmt.Fprintf(r.writer, "HTTP/%d.%d %d %s\r\n", r.request.ProtoMajor, r.request.ProtoMinor, statusCode, http.StatusText(statusCode))
+	_ = header.Write(r.writer)
+	_, _ = r.writer.WriteString("\r\n")
 }
 
 func (r *responseWriter) Write(b []byte) (int, error) {
+	if r.writer == nil {
+		return 0, io.ErrClosedPipe
+	}
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-
+	if r.noBody {
+		return 0, http.ErrBodyNotAllowed
+	}
+	if r.request.Method == http.MethodHead {
+		return len(b), nil
+	}
 	if r.chunkWriter != nil {
 		return r.chunkWriter.Write(b)
 	}
-
-	return r.writer.Write(b)
+	if r.length >= 0 && int64(len(b)) > r.length-r.written {
+		return 0, http.ErrContentLength
+	}
+	n, err := r.writer.Write(b)
+	r.written += int64(n)
+	return n, err
 }
 
 func (r *responseWriter) Flush() {
+	if r.writer == nil {
+		return
+	}
 	if !r.wroteHeader {
 		r.WriteHeader(http.StatusOK)
 	}
-	_ = r.Close()
+	_ = r.writer.Flush()
+}
+
+func (r *responseWriter) release() {
+	if r.writer != nil {
+		r.writer.Reset(nil)
+		bufioWriterPool.Put(r.writer)
+		r.writer = nil
+		r.chunkWriter = nil
+	}
 }
 
 func (r *responseWriter) Close() (err error) {
-
-	if nil != r.chunkWriter {
-		err = r.chunkWriter.Close()
-		if nil == err && r.Header().Get("Trailer") == "" {
-			// no trailer
-			_, err = fmt.Fprint(r.writer, "\r\n")
+	if r.writer == nil {
+		return nil
+	}
+	defer r.release()
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+	if r.chunkWriter != nil {
+		if err = r.chunkWriter.Close(); err != nil {
+			return err
 		}
-	}
-
-	// flush response.
-	if nil == err {
-		err = r.writer.Flush()
-	}
-
-	// connection mark close
-	if r.shouldClose() {
+		if len(r.trailers) > 0 {
+			trailers := make(http.Header)
+			for _, key := range r.trailers {
+				trailers[key] = r.Header().Values(key)
+			}
+			if err = trailers.Write(r.writer); err != nil {
+				return err
+			}
+		}
+		_, _ = r.writer.WriteString("\r\n")
+	} else if r.length >= 0 && r.written != r.length {
 		r.request.Close = true
 	}
-
-	r.writer.Reset(nil)
-	bufioWriterPool.Put(r.writer)
-	r.writer = nil
-	return
-}
-
-func (r *responseWriter) shouldClose() bool {
-	if r.request.Close {
-		return true
-	}
-
-	header := r.Header()
-	if header.Get("Content-Length") == "" && header.Get("Transfer-Encoding") == "" {
-		return true
-	}
-	return false
+	return r.writer.Flush()
 }

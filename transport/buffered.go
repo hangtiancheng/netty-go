@@ -3,91 +3,86 @@ package transport
 import (
 	"bufio"
 	"net"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 func NewTransport(conn net.Conn, readSize, writeSize int) Transport {
-	switch {
-	case readSize > 0 && writeSize > 0:
-		return &bufConn{Conn: conn, rw: bufio.NewReadWriter(bufio.NewReaderSize(conn, readSize), bufio.NewWriterSize(conn, writeSize))}
-	case readSize > 0:
-		return &bufReadConn{Conn: conn, reader: bufio.NewReaderSize(conn, readSize)}
-	case writeSize > 0:
-		return &bufWriteConn{Conn: conn, writer: bufio.NewWriterSize(conn, writeSize)}
-	default:
-		return &rawConn{Conn: conn}
+	var t Transport = &rawConn{Conn: conn}
+	if writeSize > 0 {
+		t = &bufWriteConn{Transport: t, writer: bufio.NewWriterSize(conn, writeSize)}
 	}
-}
-
-type bufConn struct {
-	net.Conn
-	rw *bufio.ReadWriter
-}
-
-func (b *bufConn) Close() error {
-	_ = b.Flush()
-	return b.Conn.Close()
-}
-
-func (b *bufConn) Read(p []byte) (n int, err error) {
-	return b.rw.Reader.Read(p)
-}
-
-func (b *bufConn) Write(p []byte) (n int, err error) {
-	return b.rw.Writer.Write(p)
-}
-
-func (b *bufConn) Writev(buffs Buffers) (int64, error) {
-	return buffs.WriteTo(b.rw.Writer)
-}
-
-func (b *bufConn) Flush() error {
-	return b.rw.Writer.Flush()
-}
-
-func (b *bufConn) RawTransport() interface{} {
-	return b.Conn
+	if readSize > 0 {
+		t = &bufReadConn{Transport: t, reader: bufio.NewReaderSize(conn, readSize)}
+	}
+	return t
 }
 
 type bufReadConn struct {
-	net.Conn
+	Transport
+	mu     sync.Mutex
 	reader *bufio.Reader
 }
 
 func (br *bufReadConn) Read(b []byte) (n int, err error) {
+	br.mu.Lock()
+	defer br.mu.Unlock()
 	return br.reader.Read(b)
 }
 
-func (br *bufReadConn) Writev(buffs Buffers) (int64, error) {
-	return buffs.WriteTo(br.Conn)
-}
-
-func (br *bufReadConn) Flush() error {
-	return nil
-}
-
-func (br *bufReadConn) RawTransport() interface{} {
-	return br.Conn
-}
-
 type bufWriteConn struct {
-	net.Conn
+	Transport
+	mu     sync.Mutex
+	closed atomic.Bool
 	writer *bufio.Writer
 }
 
 func (bw *bufWriteConn) Write(b []byte) (n int, err error) {
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
+	if bw.closed.Load() {
+		return 0, net.ErrClosed
+	}
 	return bw.writer.Write(b)
 }
 
 func (bw *bufWriteConn) Writev(buffs Buffers) (int64, error) {
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
+	if bw.closed.Load() {
+		return 0, net.ErrClosed
+	}
 	return buffs.WriteTo(bw.writer)
 }
 
 func (bw *bufWriteConn) Flush() error {
+	bw.mu.Lock()
+	defer bw.mu.Unlock()
+	if bw.closed.Load() {
+		return net.ErrClosed
+	}
 	return bw.writer.Flush()
 }
 
-func (bw *bufWriteConn) RawTransport() interface{} {
-	return bw.Conn
+func (bw *bufWriteConn) Close() error {
+	if bw.closed.Swap(true) {
+		return nil
+	}
+	// A concurrent write or flush may be blocked in the socket. Closing the
+	// socket must interrupt it without touching its bufio.Writer.
+	if !bw.mu.TryLock() {
+		return bw.Transport.Close()
+	}
+	defer bw.mu.Unlock()
+	if bw.writer.Buffered() > 0 {
+		_ = bw.SetWriteDeadline(time.Now().Add(time.Second))
+		if err := bw.writer.Flush(); err != nil {
+			_ = bw.Transport.Close()
+			return err
+		}
+	}
+	return bw.Transport.Close()
 }
 
 type rawConn struct {
@@ -98,10 +93,5 @@ func (r *rawConn) Writev(buffs Buffers) (int64, error) {
 	return buffs.WriteTo(r.Conn)
 }
 
-func (r *rawConn) Flush() error {
-	return nil
-}
-
-func (r *rawConn) RawTransport() interface{} {
-	return r.Conn
-}
+func (r *rawConn) Flush() error              { return nil }
+func (r *rawConn) RawTransport() interface{} { return r.Conn }

@@ -1,5 +1,7 @@
 package netty
 
+import "sync/atomic"
+
 type (
 	// HandlerContext defines a base handler context
 	HandlerContext interface {
@@ -53,8 +55,8 @@ type (
 type handlerContext struct {
 	pipeline       Pipeline
 	handler        Handler
-	prev           *handlerContext
-	next           *handlerContext
+	prev           atomic.Pointer[handlerContext]
+	next           atomic.Pointer[handlerContext]
 	cast2Active    ActiveHandler
 	cast2Inbound   InboundHandler
 	cast2Outbound  OutboundHandler
@@ -67,9 +69,9 @@ func newHandlerContext(p Pipeline, handler Handler, prev, next *handlerContext) 
 	hc := &handlerContext{
 		pipeline: p,
 		handler:  handler,
-		prev:     prev,
-		next:     next,
 	}
+	hc.prev.Store(prev)
+	hc.next.Store(next)
 
 	hc.cast2Active, _ = handler.(ActiveHandler)
 	hc.cast2Inbound, _ = handler.(InboundHandler)
@@ -81,11 +83,11 @@ func newHandlerContext(p Pipeline, handler Handler, prev, next *handlerContext) 
 }
 
 func (hc *handlerContext) prevContext() *handlerContext {
-	return hc.prev
+	return hc.prev.Load()
 }
 
 func (hc *handlerContext) nextContext() *handlerContext {
-	return hc.next
+	return hc.next.Load()
 }
 
 func (hc *handlerContext) Write(message Message) {
@@ -153,6 +155,9 @@ func (hc *handlerContext) SetAttachment(v Attachment) {
 }
 
 func (hc *handlerContext) HandleActive() {
+	if ch := hc.Channel(); ch != nil && (!ch.IsActive() || ch.Context().Err() != nil) {
+		return
+	}
 
 	var next = hc
 

@@ -2,7 +2,6 @@ package tls
 
 import (
 	"crypto/tls"
-	"errors"
 	"net"
 
 	"github.com/hangtiancheng/netty-go/transport"
@@ -27,12 +26,13 @@ func (t *tlsFactory) Connect(options *transport.Options) (transport.Transport, e
 
 	tlsOptions := FromContext(options.Context, DefaultOptions)
 
-	conn, err := tls.Dial(options.Address.Scheme, options.Address.Host, tlsOptions.TLS)
+	dialer := tls.Dialer{Config: tlsOptions.TLS}
+	conn, err := dialer.DialContext(options.Context, options.Address.Scheme, options.Address.Host)
 	if nil != err {
 		return nil, err
 	}
 
-	tt, err := newTlsTransport(conn, tlsOptions, true)
+	tt, err := newTlsTransport(conn.(*tls.Conn), tlsOptions, true)
 	if nil != err {
 		_ = conn.Close()
 		return nil, err
@@ -48,7 +48,7 @@ func (t *tlsFactory) Listen(options *transport.Options) (transport.Acceptor, err
 
 	tlsOptions := FromContext(options.Context, DefaultOptions)
 
-	l, err := tls.Listen(options.Address.Scheme, options.AddressWithoutHost(), tlsOptions.TLS)
+	l, err := tls.Listen(options.Address.Scheme, options.Address.Host, tlsOptions.TLS)
 	if nil != err {
 		return nil, err
 	}
@@ -62,9 +62,6 @@ type tlsAcceptor struct {
 }
 
 func (t *tlsAcceptor) Accept() (transport.Transport, error) {
-	if nil == t.listener {
-		return nil, errors.New("no listener")
-	}
 
 	conn, err := t.listener.Accept()
 	if nil != err {
@@ -80,9 +77,5 @@ func (t *tlsAcceptor) Accept() (transport.Transport, error) {
 }
 
 func (t *tlsAcceptor) Close() error {
-	if t.listener != nil {
-		defer func() { t.listener = nil }()
-		return t.listener.Close()
-	}
-	return nil
+	return t.listener.Close()
 }

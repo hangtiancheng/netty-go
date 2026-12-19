@@ -1,9 +1,9 @@
 package ws
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -64,7 +64,7 @@ type wsConn struct {
 	ws       *Websocket
 	channel  netty.Channel
 	client   bool
-	userdata atomic.Value
+	userdata atomic.Pointer[any]
 }
 
 // newConn create a websocket connection.
@@ -139,12 +139,15 @@ func (c *wsConn) Close() error {
 
 // Userdata returns the user-data.
 func (c *wsConn) Userdata() interface{} {
-	return c.userdata.Load()
+	if value := c.userdata.Load(); value != nil {
+		return *value
+	}
+	return nil
 }
 
 // SetUserdata sets the user-data.
 func (c *wsConn) SetUserdata(userdata interface{}) {
-	c.userdata.Store(userdata)
+	c.userdata.Store(&userdata)
 }
 
 func (c *wsConn) HandleActive(ctx netty.ActiveContext) {
@@ -156,26 +159,11 @@ func (c *wsConn) HandleActive(ctx netty.ActiveContext) {
 }
 
 func (c *wsConn) HandleRead(ctx netty.InboundContext, message netty.Message) {
-	var reader = utils.MustToReader(message)
-	var buffer = bytes.NewBuffer(make([]byte, 0, 1024))
-
-	for {
-		// reset buffer
-		buffer.Reset()
-
-		// read message to buffer
-		if _, err := buffer.ReadFrom(reader); nil != err {
-			// interrupted network read loop
-			panic(err)
-		}
-
-		// invoke OnData callback
-		if onData := c.ws.OnData; onData != nil {
-			onData(c, buffer.Bytes())
-		}
-
-		// TODO: recreate large buffer for reduce memory usage
-		//
+	// Dispatch one independently owned message per read-loop iteration.
+	data, err := io.ReadAll(utils.MustToReader(message))
+	utils.Assert(err)
+	if onData := c.ws.OnData; onData != nil {
+		onData(c, data)
 	}
 }
 

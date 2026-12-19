@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"slices"
 
 	"github.com/gorilla/websocket"
 	"github.com/hangtiancheng/netty-go/transport"
@@ -46,6 +47,14 @@ type Options struct {
 
 // Apply returns a configured copy so options can be reused by concurrent dials.
 func (o *Options) Apply() *Options {
+	config, err := o.apply()
+	if err != nil {
+		panic(err)
+	}
+	return config
+}
+
+func (o *Options) apply() (*Options, error) {
 	options := *o
 	o = &options
 	o.RequestHeader = o.RequestHeader.Clone()
@@ -69,20 +78,20 @@ func (o *Options) Apply() *Options {
 	if o.TLS != nil {
 		o.TLS = o.TLS.Clone()
 	}
-	if o.CertFile != "" && o.KeyFile != "" {
+	if o.CertFile != "" || o.KeyFile != "" {
 		cert, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
 		if err != nil {
-			panic(err)
+			return nil, err
 		}
 		if o.TLS == nil {
 			o.TLS = &tls.Config{}
 		}
-		o.TLS.Certificates = append(o.TLS.Certificates, cert)
+		o.TLS.Certificates = append(slices.Clip(o.TLS.Certificates), cert)
 	}
 	if o.TLS != nil {
 		o.Dialer.TLSClientConfig = o.TLS
 	}
-	return o
+	return o, nil
 }
 
 type contextKey struct{}
@@ -90,7 +99,11 @@ type contextKey struct{}
 // WithOptions wraps the websocket options.
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
-		options.Context = context.WithValue(options.Context, contextKey{}, option.Apply())
+		applied, err := option.apply()
+		if err != nil {
+			return err
+		}
+		options.Context = context.WithValue(options.Context, contextKey{}, applied)
 		return nil
 	}
 }

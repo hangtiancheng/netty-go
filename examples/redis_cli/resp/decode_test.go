@@ -34,3 +34,30 @@ func TestDecoder_Decode(t *testing.T) {
 		})
 	}
 }
+
+func TestNullArrayRoundTrip(t *testing.T) {
+	for _, wire := range []string{"*-1\r\n", "*0\r\n", "*2\r\n*-1\r\n*0\r\n"} {
+		var r Resp
+		if err := NewDecoder(strings.NewReader(wire), 64).Decode(&r); err != nil || r.String() != wire {
+			t.Errorf("decode %q: %v, result %q", wire, err, r.String())
+		}
+	}
+}
+
+func TestInvalidOrTruncatedLengths(t *testing.T) {
+	for _, wire := range []string{"*" + strconv.Itoa(int(^uint(0)>>1)) + "\r\n", "*-2\r\n", "$100000\r\nx", strings.Repeat("*1\r\n", 2048) + "+val\r\n"} {
+		if err := NewDecoder(strings.NewReader(wire), 64).Decode(&Resp{}); err == nil {
+			t.Error("accepted invalid length or nesting")
+		}
+	}
+}
+
+func TestValueOwnsBytes(t *testing.T) {
+	data := []byte("abc")
+	v := Bluk(data)
+	copy(data, "xyz")
+	var w strings.Builder
+	if err := Encode(&w, v); err != nil || w.String() != "$3\r\nabc\r\n" {
+		t.Errorf("result %q: %v", w.String(), err)
+	}
+}

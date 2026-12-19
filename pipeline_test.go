@@ -1,6 +1,10 @@
 package netty
 
-import "testing"
+import (
+	"slices"
+	"sync"
+	"testing"
+)
 
 type oneHandler struct{}
 
@@ -99,5 +103,44 @@ func BenchmarkPipeline(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		pl.FireChannelActive()
+	}
+}
+
+func TestPipelineInsertionOrder(t *testing.T) {
+	p := NewPipeline()
+	var calls []int
+	event := func(i int) Handler {
+		return EventHandlerFunc(func(ctx EventContext, e Event) {
+			calls = append(calls, i)
+			ctx.HandleEvent(e)
+		})
+	}
+	p.AddLast(event(3)).AddFirst(event(1), event(2))
+	p.FireChannelEvent(nil)
+	if !slices.Equal(calls, []int{1, 2, 3}) {
+		t.Errorf("event order %v", calls)
+	}
+	if p.ContextAt(-2) != nil {
+		t.Error("negative index returned a context")
+	}
+}
+
+func TestPipelineConcurrentInsertion(t *testing.T) {
+	p := NewPipeline()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 40 {
+				p.AddLast(oneHandler{})
+				p.AddFirst(twoHandler{})
+				p.FireChannelActive()
+				p.ContextAt(p.Size() - 1)
+				p.LastIndexOf(func(Handler) bool { return false })
+			}
+		})
+	}
+	wg.Wait()
+	if p.Size() != 322 {
+		t.Fatalf("pipeline size %d", p.Size())
 	}
 }

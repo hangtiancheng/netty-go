@@ -108,3 +108,21 @@ func TestStealBytes(t *testing.T) {
 		t.Fatalf("bytes not equal: %v != %v", byteString, data)
 	}
 }
+
+type reusingWriterTo struct{}
+
+func (reusingWriterTo) WriteTo(w io.Writer) (int64, error) {
+	buf := []byte("ab")
+	if _, err := w.Write(buf); err != nil {
+		return 0, err
+	}
+	copy(buf, "cd")
+	_, err := w.Write(buf)
+	return 4, err
+}
+
+func TestWriterToReusesBuffer(t *testing.T) {
+	if got := string(MustToBytes(reusingWriterTo{})); got != "abcd" {
+		t.Fatalf("corrupted result: %q", got)
+	}
+}

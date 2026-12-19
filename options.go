@@ -29,7 +29,7 @@ type (
 	// bootstrapOptions
 	bootstrapOptions struct {
 		bootstrapCtx      context.Context
-		bootstrapCancel   context.CancelFunc
+		bootstrapCancel   context.CancelCauseFunc
 		clientInitializer ChannelInitializer
 		childInitializer  ChannelInitializer
 		transportFactory  TransportFactory
@@ -54,7 +54,7 @@ type Option func(options *bootstrapOptions)
 // WithContext fork child context with context.WithCancel
 func WithContext(ctx context.Context) Option {
 	return func(options *bootstrapOptions) {
-		options.bootstrapCtx, options.bootstrapCancel = context.WithCancel(ctx)
+		options.bootstrapCtx, options.bootstrapCancel = context.WithCancelCause(ctx)
 	}
 }
 

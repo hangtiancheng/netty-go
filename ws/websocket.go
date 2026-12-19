@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/transport"
@@ -22,6 +23,7 @@ type Websocket struct {
 	options   *websocket.Options
 	ctx       context.Context
 	cancel    context.CancelFunc
+	closed    atomic.Bool
 	listeners sync.Map // map<url , netty.Listener>
 	upgrader  websocket.HTTPUpgrader
 
@@ -45,6 +47,9 @@ func NewWebsocket(options ...Option) *Websocket {
 
 // Open websocket connection from address
 func (ws *Websocket) Open(addr string) (conn Conn, err error) {
+	if ws.closed.Load() {
+		return nil, ErrServerClosed
+	}
 	channel, err := ws.engine.Connect(addr, transport.WithAttachment(ws), transport.WithContext(ws.ctx), websocket.WithOptions(ws.options))
 	if nil == err {
 		channel.Pipeline().IndexOf(func(handler netty.Handler) bool {
@@ -64,6 +69,9 @@ func (ws *Websocket) Open(addr string) (conn Conn, err error) {
 
 // Listen websocket connections on address
 func (ws *Websocket) Listen(addr string) error {
+	if ws.closed.Load() {
+		return ErrServerClosed
+	}
 	// create listener
 	listener := ws.engine.Listen(addr, transport.WithAttachment(ws), transport.WithContext(ws.ctx), websocket.WithOptions(ws.options))
 	ws.listeners.Store(addr, listener)
@@ -80,8 +88,9 @@ func (ws *Websocket) Listen(addr string) error {
 
 // Close the listeners and connections
 func (ws *Websocket) Close() error {
-	// all child or client connections to canceled
-	ws.cancel()
+	if ws.closed.Swap(true) {
+		return nil
+	}
 
 	// close all listeners
 	ws.listeners.Range(func(key, value interface{}) bool {
@@ -93,6 +102,8 @@ func (ws *Websocket) Close() error {
 	// close all connections
 	ws.holder.CloseAll(ClosedError{Code: 1000, Reason: "websocket shutdown"})
 
+	// Cancel only after sending the close frames.
+	ws.cancel()
 	// stop the custom engine
 	if defaultEngine != ws.engine {
 		ws.engine.Shutdown()
@@ -110,10 +121,8 @@ func (ws *Websocket) ServeHTTP(writer http.ResponseWriter, request *http.Request
 // UpgradeHTTP upgrades http connection to the websocket connection
 func (ws *Websocket) UpgradeHTTP(writer http.ResponseWriter, request *http.Request) (conn Conn, err error) {
 
-	select {
-	case <-ws.ctx.Done():
+	if ws.closed.Load() || ws.ctx.Err() != nil {
 		return nil, ErrServerClosed
-	default:
 	}
 
 	channel, err := ws.upgrader.Upgrade(writer, request)

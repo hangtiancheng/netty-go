@@ -150,3 +150,13 @@ func TestHTTPUpgradeRejectsForeignOrigin(t *testing.T) {
 		t.Fatal("ServeHTTP appended a second error response")
 	}
 }
+
+func TestUserdataCanChangeTypeAndClear(t *testing.T) {
+	c := &wsConn{}
+	for _, v := range []any{"hello", 42, nil} {
+		c.SetUserdata(v)
+		if c.Userdata() != v {
+			t.Fatalf("userdata = %v, want %v", c.Userdata(), v)
+		}
+	}
+}

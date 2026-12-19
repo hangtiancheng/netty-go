@@ -63,7 +63,7 @@ func (m MockHandlerContext) Attachment() netty.Attachment {
 // SetAttachment to mock SetAttachment of HandlerContext
 func (m MockHandlerContext) SetAttachment(attachment netty.Attachment) {
 	if nil != m.MockSetAttachment {
-		m.SetAttachment(attachment)
+		m.MockSetAttachment(attachment)
 	}
 }
 

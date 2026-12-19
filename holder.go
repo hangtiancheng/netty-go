@@ -32,7 +32,9 @@ type channelHolder struct {
 }
 
 func (c *channelHolder) HandleActive(ctx ActiveContext) {
-	c.addChannel(ctx.Channel())
+	if !c.addChannel(ctx.Channel()) {
+		return
+	}
 	ctx.HandleActive()
 }
 
@@ -52,20 +54,27 @@ func (c *channelHolder) CloseAll(err error) {
 	}
 }
 
-func (c *channelHolder) addChannel(ch Channel) {
+func (c *channelHolder) addChannel(ch Channel) bool {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	// Close may have already delivered the inactive event during startup.
+	if !ch.IsActive() {
+		return false
+	}
 	id := ch.ID()
 	if _, ok := c.channels[id]; ok {
 		panic(fmt.Errorf("duplicate channel: %d", id))
 	}
 	c.channels[id] = ch
+	return true
 }
 
 func (c *channelHolder) delChannel(ch Channel) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	delete(c.channels, ch.ID())
+	if c.channels[ch.ID()] == ch {
+		delete(c.channels, ch.ID())
+	}
 }

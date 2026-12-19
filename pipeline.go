@@ -1,7 +1,9 @@
 package netty
 
 import (
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/hangtiancheng/netty-go/internal/utils"
 )
@@ -51,8 +53,8 @@ func NewPipeline() Pipeline {
 	p.head = newHandlerContext(p, headHandler{}, nil, nil)
 	p.tail = newHandlerContext(p, tailHandler{}, nil, nil)
 
-	p.head.next = p.tail
-	p.tail.prev = p.head
+	p.head.next.Store(p.tail)
+	p.tail.prev.Store(p.head)
 
 	// head + tail
 	p.size = 2
@@ -61,146 +63,151 @@ func NewPipeline() Pipeline {
 
 // pipeline to implement Pipeline
 type pipeline struct {
-	head    *handlerContext
-	tail    *handlerContext
-	channel Channel
-	size    int
+	mu           sync.RWMutex
+	inboundReady chan struct{}
+	hasInbound   bool
+	head         *handlerContext
+	tail         *handlerContext
+	channel      Channel
+	size         int
 }
 
-// AddFirst to add handlers at head
+// AddFirst retains the supplied order, as do AddLast and AddHandler.
 func (p *pipeline) AddFirst(handlers ...Handler) Pipeline {
-	// checking handler.
-	checkHandler(handlers...)
-
-	for _, h := range handlers {
-		p.addFirst(h)
-	}
-	return p
+	return p.AddHandler(0, handlers...)
 }
 
-// AddLast to add handlers at tail
 func (p *pipeline) AddLast(handlers ...Handler) Pipeline {
-	// checking handler.
-	checkHandler(handlers...)
-
-	for _, h := range handlers {
-		p.addLast(h)
-	}
-	return p
+	return p.AddHandler(-1, handlers...)
 }
 
-// AddHandler to insert handlers in position
+// AddHandler inserts after position. -1 and the tail index both append.
 func (p *pipeline) AddHandler(position int, handlers ...Handler) Pipeline {
-
-	// checking handler.
 	checkHandler(handlers...)
-
-	// checking position.
-	utils.AssertIf(position >= p.size, "invalid position: %d", position)
-
-	if -1 == position || position == p.size-1 {
-		return p.AddLast(handlers...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	utils.AssertIf(position < -1 || position >= p.size, "invalid position: %d", position)
+	if len(handlers) == 0 {
+		return p
 	}
 
-	curNode := p.head
-	for i := 0; i < position; i++ {
-		curNode = curNode.next
+	prev := p.head
+	if position == -1 || position == p.size-1 {
+		prev = p.tail.prevContext()
+	} else {
+		for range position {
+			prev = prev.nextContext()
+		}
 	}
-
-	for _, h := range handlers {
-		oldNext := curNode.next
-		curNode.next = newHandlerContext(p, h, curNode, oldNext)
-
-		oldNext.prev = curNode.next
-		curNode = curNode.next
-		p.size++
+	next := prev.nextContext()
+	// Build the complete chain before publishing it in either direction.
+	// Dispatch never holds the pipeline lock across user code.
+	first := newHandlerContext(p, handlers[0], prev, next)
+	last := first
+	for _, h := range handlers[1:] {
+		node := newHandlerContext(p, h, last, next)
+		last.next.Store(node)
+		last = node
 	}
-
+	prev.next.Store(first)
+	next.prev.Store(last)
+	p.size += len(handlers)
+	if !p.hasInbound {
+		for _, h := range handlers {
+			if _, ok := h.(InboundHandler); ok {
+				p.hasInbound = true
+				if p.inboundReady != nil {
+					close(p.inboundReady)
+				}
+				break
+			}
+		}
+	}
 	return p
 }
 
-// IndexOf to find fist index of handler.
+// A write-only channel can acquire its first reader after activation.
+func (p *pipeline) WaitForInbound(done <-chan struct{}) {
+	p.mu.Lock()
+	if p.hasInbound {
+		p.mu.Unlock()
+		return
+	}
+	if p.inboundReady == nil {
+		p.inboundReady = make(chan struct{})
+	}
+	ready := p.inboundReady
+	p.mu.Unlock()
+	select {
+	case <-ready:
+	case <-done:
+	}
+}
+
+// Predicates may themselves modify the pipeline.
+func (p *pipeline) handlers() []Handler {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	handlers := make([]Handler, 0, p.size)
+	for node := p.head; node != nil; node = node.nextContext() {
+		handlers = append(handlers, node.handler)
+	}
+	return handlers
+}
+
 func (p *pipeline) IndexOf(comp func(Handler) bool) int {
-
-	head := p.head
-
-	for i := 0; ; i++ {
-		if comp(head.handler) {
+	for i, h := range p.handlers() {
+		if comp(h) {
 			return i
 		}
-		if head = head.next; head == nil {
-			break
-		}
 	}
-
 	return -1
 }
 
-// LastIndexOf to find last index of handler.
 func (p *pipeline) LastIndexOf(comp func(Handler) bool) int {
-
-	tail := p.tail
-
-	for i := p.size - 1; ; i-- {
-		if comp(tail.handler) {
+	handlers := p.handlers()
+	for i := len(handlers) - 1; i >= 0; i-- {
+		if comp(handlers[i]) {
 			return i
 		}
-		if tail = tail.prev; tail == nil {
-			break
-		}
 	}
-
 	return -1
 }
 
-// ContextAt to access the context by position
 func (p *pipeline) ContextAt(position int) HandlerContext {
-
-	if -1 == position || position >= p.size {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if position < 0 || position >= p.size {
 		return nil
 	}
-
-	curNode := p.head
-	for i := 0; i < position; i++ {
-		curNode = curNode.next
+	node := p.head
+	for range position {
+		node = node.nextContext()
 	}
-
-	return curNode
+	return node
 }
 
-// Size of handlers
 func (p *pipeline) Size() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.size
 }
 
-// addFirst to add handlers head
-func (p *pipeline) addFirst(handler Handler) {
-
-	oldNext := p.head.next
-	p.head.next = newHandlerContext(p, handler, p.head, oldNext)
-	oldNext.prev = p.head.next
-	p.size++
-}
-
-// addLast to add handlers tail
-func (p *pipeline) addLast(handler Handler) {
-
-	oldPrev := p.tail.prev
-	p.tail.prev = newHandlerContext(p, handler, oldPrev, p.tail)
-	oldPrev.next = p.tail.prev
-	p.size++
-}
-
-// Channel to get channel of Pipeline
 func (p *pipeline) Channel() Channel {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	return p.channel
 }
 
-// ServeChannel serveChannel to serve the channel
 func (p *pipeline) ServeChannel(channel Channel) {
-	utils.AssertIf(nil != p.channel, "already attached channel")
+	p.mu.Lock()
+	if p.channel != nil {
+		p.mu.Unlock()
+		panic(fmt.Errorf("already attached channel"))
+	}
 	p.channel = channel
-	p.channel.serveChannel()
+	p.mu.Unlock()
+	channel.serveChannel()
 }
 
 func (p *pipeline) FireChannelActive() {
@@ -216,6 +223,16 @@ func (p *pipeline) FireChannelWrite(message Message) {
 }
 
 func (p *pipeline) FireChannelException(ex Exception) {
+	// A second panic must not escape to a writer or timer goroutine.
+	defer func() {
+		if failure := recover(); failure != nil {
+			if ch := p.Channel(); ch != nil {
+				ch.Close(errors.Join(ex, AsException(failure)))
+			} else {
+				panic(failure)
+			}
+		}
+	}()
 	p.head.HandleException(ex)
 }
 

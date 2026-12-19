@@ -10,11 +10,12 @@ import (
 
 // PacketCodec create packet codec
 func PacketCodec(readBuffSize int) codec.Codec {
-	return &packetCodec{readBuffer: bytes.NewBuffer(make([]byte, 0, readBuffSize))}
+	utils.AssertIf(readBuffSize < 0, "negative packet buffer size")
+	return &packetCodec{readBuffSize: readBuffSize}
 }
 
 type packetCodec struct {
-	readBuffer *bytes.Buffer
+	readBuffSize int
 }
 
 func (packetCodec) CodecName() string {
@@ -22,14 +23,19 @@ func (packetCodec) CodecName() string {
 }
 
 func (p packetCodec) HandleRead(ctx netty.InboundContext, message netty.Message) {
-	// reset read buffer
-	p.readBuffer.Reset()
+	buffer := bytes.NewBuffer(make([]byte, 0, p.readBuffSize))
 	// read packet
-	utils.AssertLong(p.readBuffer.ReadFrom(utils.MustToReader(message)))
+	reader := utils.MustToReader(message)
+	utils.AssertLong(buffer.ReadFrom(reader))
+	if packets, ok := reader.(interface{ EndPacket() }); ok {
+		packets.EndPacket()
+	}
 	// post packet
-	ctx.HandleRead(p.readBuffer)
+	ctx.HandleRead(buffer)
 }
 
 func (packetCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {
-	ctx.HandleWrite(message)
+	// A length prefix and its body belong in the same datagram. Packet
+	// transports treat each element of a Writev batch as a separate message.
+	ctx.HandleWrite(utils.MustToBytes(message))
 }

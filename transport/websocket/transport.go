@@ -22,6 +22,8 @@ type websocketTransport struct {
 	msgReader   io.Reader
 	messageSize int64
 	utf8Tail    []byte
+	readLocker  sync.Mutex
+	readErr     error
 	writeLocker sync.Mutex
 }
 
@@ -59,6 +61,20 @@ func (t *websocketTransport) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	t.readLocker.Lock()
+	defer t.readLocker.Unlock()
+	if t.readErr != nil {
+		return 0, t.readErr
+	}
+	n, err := t.readMessage(p)
+	if err != nil && err != io.EOF {
+		// Gorilla treats read errors as permanent.
+		t.readErr = err
+	}
+	return n, err
+}
+
+func (t *websocketTransport) readMessage(p []byte) (int, error) {
 	if t.msgReader == nil {
 		messageType, reader, err := t.conn.NextReader()
 		if err != nil {

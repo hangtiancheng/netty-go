@@ -75,6 +75,8 @@ func (o *Options) Apply() *Options {
 		o.Block, err = kcp.NewSimpleXORBlockCrypt(pass)
 	case "none":
 		o.Block, err = kcp.NewNoneBlockCrypt(pass)
+	case "aes", "aes-256":
+		o.Block, err = kcp.NewAESBlockCrypt(pass)
 	case "aes-128":
 		o.Block, err = kcp.NewAESBlockCrypt(pass[:16])
 	case "aes-192":
@@ -106,7 +108,9 @@ type contextKey struct{}
 // WithOptions to wrap the kcp options
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
-		options.Context = context.WithValue(options.Context, contextKey{}, option.Apply())
+		config := *option
+
+		options.Context = context.WithValue(options.Context, contextKey{}, config.Apply())
 		return nil
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,10 +89,23 @@ func NewChannel() ChannelFactory {
 	}
 }
 
-// NewAsyncWriteChannel create an async write ChannelFactory.
+const defaultDrainTimeout = 30 * time.Second
+
+// NewAsyncWriteChannel waits up to 30 seconds between completed write
+// batches when closing normally. An error close has a one-second grace period.
 func NewAsyncWriteChannel(writeQueueSize int, untilWrite bool) ChannelFactory {
-	return func(id int64, ctx context.Context, pipeline Pipeline, transport transport.Transport, executor Executor) Channel {
-		return newChannelWith(ctx, pipeline, transport, executor, id, writeQueueSize, untilWrite)
+	return NewAsyncWriteChannelWithDrainTimeout(writeQueueSize, untilWrite, defaultDrainTimeout)
+}
+
+// NewAsyncWriteChannelWithDrainTimeout configures the idle limit for draining
+// accepted writes on Close(nil). Zero waits until completion or cancellation.
+// A single Writev or Flush must finish within the limit.
+func NewAsyncWriteChannelWithDrainTimeout(writeQueueSize int, untilWrite bool, timeout time.Duration) ChannelFactory {
+	utils.AssertIf(timeout < 0, "negative drain timeout")
+	return func(id int64, ctx context.Context, pipeline Pipeline, tr transport.Transport, executor Executor) Channel {
+		c := newChannelWith(ctx, pipeline, tr, executor, id, writeQueueSize, untilWrite).(*channel)
+		c.drainTimeout = timeout
+		return c
 	}
 }
 
@@ -101,6 +115,7 @@ func newChannelWith(ctx context.Context, pipeline Pipeline, transport transport.
 
 	var (
 		writeQueue     chan []byte
+		writeLock      chan struct{}
 		writeBuffers   net.Buffers
 		recycleBuffers net.Buffers
 	)
@@ -110,6 +125,8 @@ func newChannelWith(ctx context.Context, pipeline Pipeline, transport transport.
 		writeQueue = make(chan []byte, writeQueueSize)
 		writeBuffers = make(net.Buffers, 0, writeQueueSize/2+1)
 		recycleBuffers = make(net.Buffers, 0, writeQueueSize/2+1)
+	} else {
+		writeLock = make(chan struct{}, 1)
 	}
 
 	return &channel{
@@ -120,14 +137,13 @@ func newChannelWith(ctx context.Context, pipeline Pipeline, transport transport.
 		transport:      transport,
 		executor:       executor,
 		writeQueue:     writeQueue,
+		writeLock:      writeLock,
 		recycleBuffers: recycleBuffers,
 		writeBuffers:   writeBuffers,
 		untilWrite:     untilWrite,
+		drainTimeout:   defaultDrainTimeout,
 	}
 }
-
-const idle = 0
-const running = 1
 
 // implement of Channel
 type channel struct {
@@ -137,15 +153,24 @@ type channel struct {
 	transport      transport.Transport
 	executor       Executor
 	pipeline       Pipeline
+	attachmentMu   sync.RWMutex
 	attachment     Attachment
 	writeQueue     chan []byte
 	recycleBuffers net.Buffers
 	writeBuffers   net.Buffers
 	untilWrite     bool
-	closed         int32
-	running        int32
-	closeErr       error
-	writeLock      sync.Mutex // for sync write
+	writeLock      chan struct{} // serializes synchronous writes, including deadline changes
+
+	// mu serializes queue admission, writer startup/exit and the first Close.
+	mu              sync.Mutex
+	closeErr        error // non-nil once closing, even for Close(nil)
+	writerDone      chan struct{}
+	writerErr       error
+	drainTimeout    time.Duration
+	drainProgress   chan struct{}
+	space           chan struct{} // created only when a producer needs to wait
+	activating      bool
+	pendingInactive func()
 }
 
 // ID get channel id
@@ -155,17 +180,21 @@ func (c *channel) ID() int64 {
 
 // Write a message through the Pipeline
 func (c *channel) Write(message Message) error {
-	if !c.IsActive() {
-		select {
-		case <-c.ctx.Done():
-			return c.closeErr
-		}
+	if err := c.writeError(); err != nil {
+		return err
 	}
-
-	c.invokeMethod(func() {
+	return c.invokeMethod(func() {
 		c.pipeline.FireChannelWrite(message)
 	})
-	return nil
+}
+
+func (c *channel) writeError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closeErr != nil {
+		return c.closeErr
+	}
+	return c.ctx.Err()
 }
 
 // Trigger trigger event
@@ -177,111 +206,199 @@ func (c *channel) Trigger(event Event) {
 
 // Close through the Pipeline
 func (c *channel) Close(err error) {
-	if atomic.CompareAndSwapInt32(&c.closed, 0, 1) {
+	c.close(err, false)
+}
 
-		// wait async send finished.
-		if nil != c.writeQueue {
-			var maxWaitNum int
-			for (c.untilWrite || maxWaitNum < 10) && atomic.LoadInt32(&c.running) != idle {
-				maxWaitNum++
-				time.Sleep(time.Millisecond * 100)
+func (c *channel) close(err error, writerFailed bool) {
+	c.mu.Lock()
+	if writerFailed {
+		c.writerErr = err
+		c.discardQueue()
+		close(c.writerDone)
+		c.writerDone = nil
+	}
+	if c.closeErr != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.closeErr = err
+	if err == nil {
+		c.closeErr = net.ErrClosed
+	}
+	c.notifySpace()
+	done := c.writerDone
+	if done != nil && err == nil {
+		c.drainProgress = make(chan struct{}, 1)
+	}
+	c.mu.Unlock()
+
+	if done != nil {
+		if drainErr := c.drain(done, err == nil); drainErr != nil {
+			c.mu.Lock()
+			c.discardQueue()
+			if err == nil {
+				err = drainErr
+				c.closeErr = err
+			}
+			c.mu.Unlock()
+		}
+	}
+	_ = c.transport.Close()
+	c.cancel()
+	// Close must interrupt I/O immediately, including a write in HandleActive.
+	// Deliver the notification only once activation has unwound. Waiting here
+	// would deadlock if the active handler itself called Close.
+	notify := func() { c.invokeMethod(func() { c.pipeline.FireChannelInactive(err) }) }
+	c.mu.Lock()
+	if c.activating {
+		c.pendingInactive = notify
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	notify()
+}
+
+func (c *channel) drain(done <-chan struct{}, graceful bool) error {
+	timeout := c.drainTimeout
+	canceled := c.ctx.Done()
+	if !graceful {
+		timeout = time.Second
+		canceled = nil
+	}
+	var timer *time.Timer
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	for {
+		select {
+		case <-done:
+			return c.writerErr
+		case <-canceled:
+			return context.Cause(c.ctx)
+		case <-expired:
+			return context.DeadlineExceeded
+		case <-c.drainProgress:
+			if timer != nil {
+				timer.Reset(timeout)
 			}
 		}
+	}
+}
 
-		c.closeErr = err
-		c.transport.Close()
-		c.cancel()
+// Caller holds mu. In-flight buffers belong to writeBatch.
+func (c *channel) discardQueue() {
+	for len(c.writeQueue) > 0 {
+		bufferpool.Put(<-c.writeQueue)
+	}
+}
 
-		c.invokeMethod(func() {
-			c.pipeline.FireChannelInactive(err)
-		})
+func (c *channel) notifySpace() {
+	if c.space != nil {
+		close(c.space)
+		c.space = nil
 	}
 }
 
 // Writev to write [][]byte for optimize syscall
-func (c *channel) Writev(p [][]byte) (n int64, err error) {
-	if nil != c.closeErr {
-		return 0, c.closeErr
-	}
-
-	// enable async write
-	if nil != c.writeQueue {
-		return c.asyncWritev(context.Background(), p)
-	}
-
-	// sync write
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
-	if n, err = c.transport.Writev(p); nil == err {
-		err = c.transport.Flush()
-	}
-	return
+func (c *channel) Writev(p [][]byte) (int64, error) {
+	return c.CtxWritev(context.Background(), p)
 }
 
 // Write1 to write []byte to channel
 func (c *channel) Write1(p []byte) (n int, err error) {
-	return c.write1(p, true)
+	return c.CtxWrite1(context.Background(), p)
 }
 
-// CtxWrite1 channels with asynchronous write enabled, writes will block until the write is successfully sent to the queue or times out.
-// for synchronous write channels, SetDeadline will be called to ensure that the blocking write operation is interrupted after a timeout.
-func (c *channel) CtxWrite1(ctx context.Context, p []byte) (n int, err error) {
-	// enable async write
-	if nil != c.writeQueue {
-		wn, err := c.asyncWrite(ctx, p, true)
-		return int(wn), err
-	}
-
-	// sync write
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err = c.transport.SetWriteDeadline(deadline); nil != err {
-			return
-		}
-		// reset write deadline
-		defer c.transport.SetWriteDeadline(time.Time{})
-	}
-
-	if n, err = c.transport.Write(p); nil == err {
-		err = c.transport.Flush()
-	}
-	return
+// CtxWrite1 writes a single buffer or queues a private copy.
+func (c *channel) CtxWrite1(ctx context.Context, p []byte) (int, error) {
+	return c.write1(ctx, p, true)
 }
 
-// CtxWritev channels with asynchronous write enabled, writes will block until the write is successfully sent to the queue or times out.
-// for synchronous write channels, SetDeadline will be called to ensure that the blocking write operation is interrupted after a timeout.
-func (c *channel) CtxWritev(ctx context.Context, pv [][]byte) (n int64, err error) {
-	// enable async write
-	if nil != c.writeQueue {
-		wn, err := c.asyncWritev(ctx, pv)
-		return wn, err
+func (c *channel) write1(ctx context.Context, p []byte, clone bool) (int, error) {
+	if c.writeQueue != nil {
+		n, err := c.asyncWrite(ctx, p, clone)
+		return int(n), err
+	}
+	n, err := c.syncWrite(ctx, int64(len(p)), func() (int64, error) {
+		n, err := c.transport.Write(p)
+		return int64(n), err
+	})
+	return int(n), err
+}
+
+// CtxWritev writes a vector or queues a private copy.
+func (c *channel) CtxWritev(ctx context.Context, pv [][]byte) (int64, error) {
+	if c.writeQueue != nil {
+		return c.asyncWritev(ctx, pv)
+	}
+	// net.Buffers.WriteTo consumes the slice headers. Only the transport's
+	// private copy may be advanced, even on partial failure.
+	return c.syncWrite(ctx, utils.CountOf(pv), func() (int64, error) { return c.transport.Writev(slices.Clone(pv)) })
+}
+
+func (c *channel) syncWrite(ctx context.Context, expected int64, write func() (int64, error)) (int64, error) {
+	if err := c.writeError(); err != nil {
+		return 0, err
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-c.ctx.Done():
+		return 0, c.writeError()
+	case c.writeLock <- struct{}{}:
+	}
+	defer func() { <-c.writeLock }()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := c.writeError(); err != nil {
+		return 0, err
 	}
 
-	// sync write
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err = c.transport.SetWriteDeadline(deadline); nil != err {
-			return
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline {
+		if err := c.transport.SetWriteDeadline(deadline); err != nil {
+			return 0, err
 		}
-		// reset write deadline
-		defer c.transport.SetWriteDeadline(time.Time{})
 	}
-
-	if n, err = c.transport.Writev(pv); nil == err {
+	if ctx.Done() != nil {
+		interrupted := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(interrupted)
+			_ = c.transport.SetWriteDeadline(time.Now())
+		})
+		defer func() {
+			// A pending callback must finish before another writer starts.
+			if !stop() {
+				<-interrupted
+			} else if !hasDeadline {
+				return
+			}
+			_ = c.transport.SetWriteDeadline(time.Time{})
+		}()
+	}
+	n, err := write()
+	if err == nil && n != expected {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
 		err = c.transport.Flush()
 	}
-	return
+	if err != nil && ctx.Err() != nil {
+		return n, ctx.Err()
+	}
+	return n, err
 }
 
 // ReadFrom reads data from r until EOF or error.
 // The return value n is the number of bytes read.
 func (c *channel) ReadFrom(r io.Reader) (n int64, err error) {
-	if nil != c.closeErr {
-		return 0, c.closeErr
+	if err := c.writeError(); err != nil {
+		return 0, err
 	}
 
 	const MinRead = 1024
@@ -296,7 +413,7 @@ func (c *channel) ReadFrom(r io.Reader) (n int64, err error) {
 		}
 		n += int64(rn)
 		if rn > 0 {
-			wn, werr := c.write1(dataBuff[:rn], false)
+			wn, werr := c.write1(context.Background(), dataBuff[:rn], false)
 			// Async writes own the buffer only after a successful enqueue.
 			if c.writeQueue == nil || werr != nil {
 				bufferpool.Put(dataBuff)
@@ -324,84 +441,77 @@ func (c *channel) Writer() io.Writer {
 	return channelWriter{c}
 }
 
-func (c *channel) write1(p []byte, clone bool) (n int, err error) {
-	if nil != c.closeErr {
-		return 0, c.closeErr
+func (c *channel) asyncWrite(ctx context.Context, p []byte, clone bool) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
-
-	// enable async write
-	if nil != c.writeQueue {
-		wn, err := c.asyncWrite(context.Background(), p, clone)
-		return int(wn), err
+	if clone {
+		buf := bufferpool.Get(len(p))
+		copy(buf, p)
+		p = buf
 	}
-
-	// sync write
-	c.writeLock.Lock()
-	defer c.writeLock.Unlock()
-	if n, err = c.transport.Write(p); nil == err {
-		err = c.transport.Flush()
+	if err := c.enqueue(ctx, p); err != nil {
+		if clone {
+			bufferpool.Put(p)
+		}
+		return 0, err
 	}
-	return
+	return int64(len(p)), nil
 }
 
-func (c *channel) asyncWrite(ctx context.Context, p []byte, clone bool) (int64, error) {
-	// count of data length
-	dataLen := len(p)
-	queued := false
-
-	if clone {
-		dataBuff := bufferpool.Get(dataLen)
-		copy(dataBuff, p)
-		p = dataBuff
-		defer func() {
-			if !queued {
-				bufferpool.Put(dataBuff)
+func (c *channel) enqueue(ctx context.Context, p []byte) error {
+	for {
+		c.mu.Lock()
+		err := c.closeErr
+		if err == nil {
+			err = c.ctx.Err()
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		if len(c.writeQueue) < cap(c.writeQueue) {
+			c.writeQueue <- p
+			start := c.writerDone == nil
+			if start {
+				c.writerDone = make(chan struct{})
 			}
-		}()
-	}
-
-	// put packet to send queue
-	var packet = p
-
-	if c.untilWrite {
+			c.mu.Unlock()
+			if start {
+				c.executor.Exec(c.writeOnce)
+			}
+			return nil
+		}
+		if !c.untilWrite {
+			c.mu.Unlock()
+			return ErrAsyncNoSpace
+		}
+		if c.space == nil {
+			c.space = make(chan struct{})
+		}
+		space := c.space
+		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return ctx.Err()
 		case <-c.ctx.Done():
-			if c.closeErr != nil {
-				return 0, c.closeErr
-			}
-			return 0, c.ctx.Err()
-		case c.writeQueue <- packet:
-			// write queue
-		}
-	} else {
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-c.ctx.Done():
-			if c.closeErr != nil {
-				return 0, c.closeErr
-			}
-			return 0, c.ctx.Err()
-		case c.writeQueue <- packet:
-			// write queue
-		default:
-			return 0, ErrAsyncNoSpace
+			return c.writeError()
+		case <-space:
 		}
 	}
-	queued = true
-
-	// try send
-	if atomic.CompareAndSwapInt32(&c.running, idle, running) {
-		c.executor.Exec(c.writeOnce)
-	}
-	return int64(dataLen), nil
 }
 
 func (c *channel) asyncWritev(ctx context.Context, p [][]byte) (int64, error) {
-	// count of data length
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	dataLen := utils.CountOf(p)
+	if int64(int(dataLen)) != dataLen || int(dataLen) < 0 {
+		return 0, io.ErrShortBuffer
+	}
 
 	dataBuff := bufferpool.Get(int(dataLen))
 	offset := 0
@@ -418,7 +528,9 @@ func (c *channel) asyncWritev(ctx context.Context, p [][]byte) (int64, error) {
 
 // IsActive return true if the Channel is active and so connected
 func (c *channel) IsActive() bool {
-	return 0 == atomic.LoadInt32(&c.closed)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closeErr == nil
 }
 
 // Transport get transport of channel
@@ -443,11 +555,15 @@ func (c *channel) RemoteAddr() string {
 
 // Attachment get attachment of channel
 func (c *channel) Attachment() Attachment {
+	c.attachmentMu.RLock()
+	defer c.attachmentMu.RUnlock()
 	return c.attachment
 }
 
 // SetAttachment set attachment of channel
 func (c *channel) SetAttachment(v Attachment) {
+	c.attachmentMu.Lock()
+	defer c.attachmentMu.Unlock()
 	c.attachment = v
 }
 
@@ -468,11 +584,15 @@ func (c *channel) serveChannel() {
 	})
 }
 
-func (c *channel) invokeMethod(fn func()) {
+func (c *channel) invokeMethod(fn func()) (failure error) {
 
 	defer func() {
-		if err := recover(); nil != err && 0 == atomic.LoadInt32(&c.closed) {
-			c.pipeline.FireChannelException(AsException(err))
+		if err := recover(); nil != err {
+			failure = AsException(err)
+			if !c.IsActive() {
+				return
+			}
+			c.pipeline.FireChannelException(failure)
 
 			if e, ok := err.(error); ok {
 				var ne net.Error
@@ -484,7 +604,48 @@ func (c *channel) invokeMethod(fn func()) {
 	}()
 
 	fn()
+	return nil
 }
+
+func (c *channel) activate() {
+	c.mu.Lock()
+	if c.closeErr != nil || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.activating = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.activating = false
+		notify := c.pendingInactive
+		c.pendingInactive = nil
+		c.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+	}()
+	c.invokeMethod(c.pipeline.FireChannelActive)
+}
+
+// Only a terminal read from the underlying stream should force a close
+// after an exception handler consumes an EOF from a decoder.
+type inboundTransport struct {
+	transport.Transport
+	ended atomic.Bool
+}
+
+func (r *inboundTransport) Read(p []byte) (int, error) {
+	n, err := r.Transport.Read(p)
+	if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)) {
+		r.ended.Store(true)
+	}
+	return n, err
+}
+
+// EndPacket marks a consumed message boundary. Any subsequent EOF from
+// decoding the packet belongs to the buffered message, not the connection.
+func (r *inboundTransport) EndPacket() { r.ended.Store(false) }
 
 // readLoop reading message of channel
 func (c *channel) readLoop(done func()) {
@@ -493,77 +654,93 @@ func (c *channel) readLoop(done func()) {
 		c.Close(AsException(recover()))
 	}()
 
+	// Activation can itself block on I/O, e.g. while sending a greeting.
+	stop := context.AfterFunc(c.ctx, func() { c.Close(context.Cause(c.ctx)) })
+	defer stop()
 	func() {
 		defer done()
-		c.invokeMethod(c.pipeline.FireChannelActive)
+		c.activate()
 	}()
 
+	c.waitForInbound()
+	input := &inboundTransport{Transport: c.transport}
 	for {
 		select {
 		case <-c.ctx.Done():
+			c.Close(context.Cause(c.ctx))
 			return
 		default:
-			c.invokeMethod(func() {
-				c.pipeline.FireChannelRead(c.transport)
+			input.ended.Store(false)
+			err := c.invokeMethod(func() {
+				c.pipeline.FireChannelRead(input)
 			})
+			// An exception handler may log and consume an EOF. Retrying it
+			// on a closed stream would otherwise spin indefinitely.
+			if err != nil && input.ended.Load() {
+				c.Close(err)
+				return
+			}
+		}
+	}
+}
+
+func (c *channel) waitForInbound() {
+	if p, ok := c.pipeline.(interface{ WaitForInbound(<-chan struct{}) }); ok {
+		p.WaitForInbound(c.ctx.Done())
+		return
+	}
+	// A third-party pipeline may only implement the original Pipeline API.
+	// Recheck while idle, without spinning or polling once reading starts.
+	for c.pipeline.IndexOf(func(h Handler) bool { _, ok := h.(InboundHandler); return ok }) < 0 {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }
 
 // writeOnce sending messages of channel
 func (c *channel) writeOnce() {
-
 	defer func() {
-		if err := recover(); nil != err {
-			atomic.StoreInt32(&c.running, idle)
-			c.Close(AsException(err))
+		if err := recover(); err != nil {
+			c.close(AsException(err), true)
 		}
 	}()
-
 	for {
-		// reuse buffer.
-		sendBuffers := c.writeBuffers[:0]
-		recycleBuffers := c.recycleBuffers[:0]
+		c.mu.Lock()
+		send := c.writeBuffers[:0]
+		recycle := c.recycleBuffers[:0]
+		for len(send) < cap(send) && len(c.writeQueue) > 0 {
+			pkt := <-c.writeQueue
+			send = append(send, pkt)
+			recycle = append(recycle, pkt)
+		}
+		c.notifySpace()
+		c.mu.Unlock()
 
-		// more packet will be merged
-		for len(sendBuffers) < cap(sendBuffers) {
-			// poll packet
+		if len(send) > 0 {
+			c.writeBatch(send, recycle)
+			c.mu.Lock()
 			select {
-			case pkt := <-c.writeQueue:
-				// combine send bytes to reduce syscall.
-				sendBuffers = append(sendBuffers, pkt)
-				recycleBuffers = append(recycleBuffers, pkt)
-				continue
+			case c.drainProgress <- struct{}{}:
 			default:
 			}
-
-			// no more packet to write
-			break
-		}
-
-		if len(sendBuffers) > 0 {
-
-			c.writeBatch(sendBuffers, recycleBuffers)
-
-			// continue to send remain packets
+			c.mu.Unlock()
 			if len(c.writeQueue) > 0 {
 				continue
 			}
 		}
-
-		// flush transport buffer
 		utils.Assert(c.transport.Flush())
 
-		// double check
-		atomic.StoreInt32(&c.running, idle)
-		if size := len(c.writeQueue); size > 0 {
-			if atomic.CompareAndSwapInt32(&c.running, idle, running) {
-				continue
-			}
+		c.mu.Lock()
+		if len(c.writeQueue) == 0 {
+			close(c.writerDone)
+			c.writerDone = nil
+			c.mu.Unlock()
+			return
 		}
-
-		// no packets to send
-		break
+		c.mu.Unlock()
 	}
 }
 
@@ -577,7 +754,10 @@ func (c *channel) writeBatch(sendBuffers, recycleBuffers net.Buffers) {
 			recycleBuffers[index] = nil
 		}
 	}()
-	utils.AssertLong(c.transport.Writev(sendBuffers))
+	expected := utils.CountOf(sendBuffers)
+	if n := utils.AssertLong(c.transport.Writev(sendBuffers)); n != expected {
+		panic(io.ErrShortWrite)
+	}
 }
 
 type channelWriter struct {

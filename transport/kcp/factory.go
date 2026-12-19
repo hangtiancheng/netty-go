@@ -45,7 +45,7 @@ func (f *kcpFactory) Listen(options *transport.Options) (transport.Acceptor, err
 
 	kcpOptions := FromContext(options.Context, DefaultOptions)
 
-	l, err := kcp.ListenWithOptions(options.AddressWithoutHost(), kcpOptions.Block, kcpOptions.DataShard, kcpOptions.ParityShard)
+	l, err := kcp.ListenWithOptions(options.Address.Host, kcpOptions.Block, kcpOptions.DataShard, kcpOptions.ParityShard)
 	if nil != err {
 		return nil, err
 	}
@@ -88,9 +88,5 @@ func (k *kcpAcceptor) Accept() (transport.Transport, error) {
 }
 
 func (k *kcpAcceptor) Close() error {
-	if k.listener != nil {
-		defer func() { k.listener = nil }()
-		return k.listener.Close()
-	}
-	return nil
+	return k.listener.Close()
 }

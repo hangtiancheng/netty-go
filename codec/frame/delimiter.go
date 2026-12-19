@@ -3,7 +3,6 @@ package frame
 import (
 	"bytes"
 	"fmt"
-	"io"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec"
@@ -34,16 +33,16 @@ func (*delimiterCodec) CodecName() string {
 func (d *delimiterCodec) HandleRead(ctx netty.InboundContext, message netty.Message) {
 
 	// wrap to io.Reader
-	reader := utils.MustToReader(message)
+	reader := utils.NewByteReader(utils.MustToReader(message))
 
 	readBuff := make([]byte, 0, 16)
-	tempBuff := make([]byte, 1)
 	for len(readBuff) < d.maxFrameLength {
 		// read 1 byte
-		n := utils.AssertLength(reader.Read(tempBuff[:]))
+		b, err := reader.ReadByte()
+		utils.Assert(err)
 
 		// append to buffer
-		readBuff = append(readBuff, tempBuff[:n]...)
+		readBuff = append(readBuff, b)
 
 		// check delimiter in received buffer
 		if len(readBuff) >= len(d.delimiter) && bytes.Equal(d.delimiter, readBuff[len(readBuff)-len(d.delimiter):]) {
@@ -66,20 +65,7 @@ func (d *delimiterCodec) HandleRead(ctx netty.InboundContext, message netty.Mess
 
 func (d *delimiterCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {
 
-	switch r := message.(type) {
-	case []byte:
-		ctx.HandleWrite([][]byte{
-			// body
-			r,
-			// delimiter
-			d.delimiter,
-		})
-	default:
-		ctx.HandleWrite(io.MultiReader(
-			// body
-			utils.MustToReader(message),
-			// delimiter
-			bytes.NewReader(d.delimiter)),
-		)
-	}
+	// Queue body and delimiter together so concurrent writers cannot
+	// interleave separate writes from an io.MultiReader.
+	ctx.HandleWrite([][]byte{utils.MustToBytes(message), d.delimiter})
 }

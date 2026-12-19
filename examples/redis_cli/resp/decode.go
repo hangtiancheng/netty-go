@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"unsafe"
+	"strings"
 )
 
 const (
+	maxDepth    = 1024
 	maxBlukSize = 512 * 1024 * 1024
 )
 
@@ -28,6 +29,13 @@ func (d *Decoder) readLine() ([]byte, error) {
 }
 
 func (d *Decoder) Decode(r *Resp) error {
+	return d.decode(r, 0)
+}
+
+func (d *Decoder) decode(r *Resp, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("response nesting exceeds %d", maxDepth)
+	}
 	ch, err := d.r.ReadByte()
 	if err != nil {
 		return err
@@ -47,7 +55,7 @@ func (d *Decoder) Decode(r *Resp) error {
 		if err != nil {
 			return err
 		}
-		n, err := strconv.Atoi(*(*string)(unsafe.Pointer(&ln)))
+		n, err := strconv.Atoi(string(ln))
 		if err != nil {
 			return err
 		}
@@ -60,17 +68,21 @@ func (d *Decoder) Decode(r *Resp) error {
 				Null: true,
 			}
 		} else {
-			data := make([]byte, n+2)
-			_, err := io.ReadFull(d.r, data)
-			if err != nil {
+			// Only allocate for data actually received.
+			var data strings.Builder
+			if _, err := io.CopyN(&data, d.r, int64(n)); err != nil {
 				return err
 			}
-			if data[len(data)-2] != '\r' || data[len(data)-1] != '\n' {
+			var end [2]byte
+			if _, err := io.ReadFull(d.r, end[:]); err != nil {
+				return err
+			}
+			if string(end[:]) != "\r\n" {
 				return fmt.Errorf("expect terminated with CRLF")
 			}
 			*r = Resp{
 				Kind: RespKind(ch),
-				Data: string(data[:len(data)-2]),
+				Data: data.String(),
 			}
 		}
 	case ArrayKind:
@@ -78,19 +90,25 @@ func (d *Decoder) Decode(r *Resp) error {
 		if err != nil {
 			return err
 		}
-		n, err := strconv.Atoi(*(*string)(unsafe.Pointer(&ln)))
+		n, err := strconv.Atoi(string(ln))
 		if err != nil {
 			return err
+		}
+		if n == -1 {
+			*r = Resp{Kind: ArrayKind, Null: true}
+			return nil
 		}
 		if n < 0 {
 			return fmt.Errorf("invalid array length: %d", n)
 		}
-		array := make([]Resp, n)
+		array := make([]Resp, 0, min(n, 16))
 		for i := 0; i < n; i++ {
-			err = d.Decode(&array[i])
+			var item Resp
+			err = d.decode(&item, depth+1)
 			if err != nil {
 				return err
 			}
+			array = append(array, item)
 		}
 		*r = Resp{
 			Kind:  RespKind(ch),

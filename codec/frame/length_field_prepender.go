@@ -17,7 +17,7 @@ func LengthFieldPrepender(
 	lengthIncludesLengthFieldLength bool,
 ) netty.OutboundHandler {
 	utils.AssertIf(lengthFieldLength != 1 && lengthFieldLength != 2 &&
-		lengthFieldLength != 4 && lengthFieldLength != 8, "lengthFieldLength must be either 1, 2, 3, 4, or 8")
+		lengthFieldLength != 4 && lengthFieldLength != 8, "lengthFieldLength must be either 1, 2, 4, or 8")
 	return &lengthFieldPrepender{
 		byteOrder:                       byteOrder,
 		lengthFieldLength:               lengthFieldLength,
@@ -37,13 +37,13 @@ func (l *lengthFieldPrepender) HandleWrite(ctx netty.OutboundContext, message ne
 
 	bodyBytes := utils.MustToBytes(message)
 
-	length := len(bodyBytes) + l.lengthAdjustment
+	length := int64(len(bodyBytes)) + int64(l.lengthAdjustment)
 	if l.lengthIncludesLengthFieldLength {
-		length += l.lengthFieldLength
+		length += int64(l.lengthFieldLength)
 	}
 
 	// head buffer
-	lengthBuff := packFieldLength(l.byteOrder, l.lengthFieldLength, int64(length))
+	lengthBuff := packFieldLength(l.byteOrder, l.lengthFieldLength, length)
 
 	// HEAD | BODY
 	ctx.HandleWrite([][]byte{lengthBuff, bodyBytes})

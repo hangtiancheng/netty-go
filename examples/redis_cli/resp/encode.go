@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"unsafe"
 )
 
 const (
@@ -62,7 +61,7 @@ func BlukString(s string) Value {
 }
 
 func Bluk(p []byte) Value {
-	return BlukString(*(*string)(unsafe.Pointer(&p)))
+	return BlukString(string(p))
 }
 
 func Int(v int) Value {
@@ -105,21 +104,6 @@ func Uint64(v uint64) Value {
 	return Value{kind: uint64Kind, u64: uint64(v)}
 }
 
-type slice struct {
-	data uintptr
-	n1   int
-	n2   int
-}
-
-func sb(s string) []byte {
-	b := slice{
-		data: *(*uintptr)(unsafe.Pointer(&s)),
-		n1:   len(s),
-		n2:   len(s),
-	}
-	return *(*[]byte)(unsafe.Pointer(&b))
-}
-
 func Encode(w io.Writer, v Value) (err error) {
 	var buf [32]byte
 	b := crlf
@@ -131,7 +115,7 @@ func Encode(w io.Writer, v Value) (err error) {
 		if err != nil {
 			return
 		}
-		_, err = w.Write(sb(v.s))
+		_, err = io.WriteString(w, v.s)
 		if err != nil {
 			return
 		}
@@ -140,7 +124,7 @@ func Encode(w io.Writer, v Value) (err error) {
 		if err != nil {
 			return
 		}
-		_, err = w.Write(sb(v.s))
+		_, err = io.WriteString(w, v.s)
 		if err != nil {
 			return
 		}
@@ -152,7 +136,7 @@ func Encode(w io.Writer, v Value) (err error) {
 		if err != nil {
 			return
 		}
-		_, err = w.Write(sb(v.s))
+		_, err = io.WriteString(w, v.s)
 		if err != nil {
 			return
 		}
@@ -235,7 +219,7 @@ func EncodeResp(w io.Writer, r *Resp) (err error) {
 			if err != nil {
 				return
 			}
-			_, err = w.Write(sb(r.Data))
+			_, err = io.WriteString(w, r.Data)
 			if err != nil {
 				return
 			}
@@ -251,12 +235,16 @@ func EncodeResp(w io.Writer, r *Resp) (err error) {
 			if err != nil {
 				return
 			}
-			_, err = w.Write(sb(r.Data))
+			_, err = io.WriteString(w, r.Data)
 			if err != nil {
 				return
 			}
 		}
 	case ArrayKind:
+		if r.Null {
+			_, err = io.WriteString(w, "*-1\r\n")
+			return
+		}
 		t := append(buf[:0], '*')
 		t = strconv.AppendInt(t, int64(len(r.Array)), 10)
 		t = append(t, '\r', '\n')

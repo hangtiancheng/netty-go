@@ -1,8 +1,10 @@
 package udp
 
 import (
+	"bytes"
 	"fmt"
 	"net"
+	"sync"
 
 	"github.com/hangtiancheng/netty-go/transport"
 	"github.com/libp2p/go-reuseport"
@@ -32,7 +34,7 @@ func (u *udpFactory) Connect(options *transport.Options) (transport.Transport, e
 		d.Control = reuseport.Control
 	}
 
-	conn, err := d.Dial(options.Address.Scheme, options.Address.Host)
+	conn, err := d.DialContext(options.Context, options.Address.Scheme, options.Address.Host)
 	if nil != err {
 		return nil, err
 	}
@@ -48,12 +50,15 @@ func (u *udpFactory) Listen(options *transport.Options) (transport.Acceptor, err
 
 	udpOptions := FromContext(options.Context, DefaultOptions)
 
+	if udpOptions.MaxPacketSize <= 0 || udpOptions.MaxBacklog < 0 {
+		return nil, fmt.Errorf("invalid UDP packet size or backlog")
+	}
 	lc := net.ListenConfig{}
 	if udpOptions.ReusePort {
 		lc.Control = reuseport.Control
 	}
 
-	l, err := lc.ListenPacket(options.Context, options.Address.Scheme, options.AddressWithoutHost())
+	l, err := lc.ListenPacket(options.Context, options.Address.Scheme, options.Address.Host)
 	if nil != err {
 		return nil, err
 	}
@@ -64,6 +69,7 @@ func (u *udpFactory) Listen(options *transport.Options) (transport.Acceptor, err
 		transports: make(map[string]*udpServerTransport),
 		incoming:   make(chan *udpServerTransport, udpOptions.MaxBacklog),
 		closed:     make(chan struct{}),
+		writer:     make(chan struct{}, 1),
 	}
 
 	go ua.mainLoop()
@@ -76,70 +82,79 @@ type udpAcceptor struct {
 	transports map[string]*udpServerTransport
 	incoming   chan *udpServerTransport
 	closed     chan struct{}
+	mu         sync.Mutex
+	writer     chan struct{}
+	once       sync.Once
 }
 
 func (u *udpAcceptor) Accept() (transport.Transport, error) {
 
 	select {
 	case <-u.closed:
-		return nil, fmt.Errorf("udp listener closed")
+		return nil, net.ErrClosed
 	case t := <-u.incoming:
-		return t, nil
+		select {
+		case <-u.closed:
+			return nil, net.ErrClosed
+		default:
+			return t, nil
+		}
 	}
 }
 
-func (u *udpAcceptor) Close() error {
-
-	if nil != u.listener {
-		select {
-		case <-u.closed:
-			return fmt.Errorf("close a closed listener")
-		default:
-			close(u.closed)
-			return u.listener.Close()
+func (u *udpAcceptor) Close() (err error) {
+	u.once.Do(func() {
+		close(u.closed)
+		err = u.listener.Close()
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		for key, t := range u.transports {
+			delete(u.transports, key)
+			close(t.closed)
 		}
-	}
-
-	return nil
+	})
+	return
 }
 
 func (u *udpAcceptor) mainLoop() {
-
-	var buffer = make([]byte, u.options.MaxPacketSize)
-
+	defer u.Close()
+	// One extra byte distinguishes oversized datagrams from exact fits.
+	limit := min(int(u.options.MaxPacketSize), 65535)
+	buf := make([]byte, limit+1)
 	for {
-		n, raddr, err := u.listener.ReadFromUDP(buffer[:])
-		if nil != err {
-			// closed all child transports.
-			for key, trans := range u.transports {
-				delete(u.transports, key)
-				_ = trans.Close()
-			}
+		n, addr, err := u.listener.ReadFromUDP(buf)
+		if err != nil {
 			return
 		}
-
-		trans, ok := u.transports[raddr.String()]
-		if !ok {
-			trans = newUDPServerTransport(u.listener, raddr)
-
-			select {
-			case u.incoming <- trans:
-				u.transports[raddr.String()] = trans
-			default:
-				// acceptor is too slower
-				continue
-			}
-		}
-
-		// copy packet data.
-		packet := make([]byte, n)
-		copy(packet, buffer[:n])
-
-		// push received packet.
-		if !trans.received(packet) {
-			// remove the closed transport.
-			delete(u.transports, raddr.String())
+		if n <= limit {
+			u.dispatch(addr, buf[:n])
 		}
 	}
+}
 
+func (u *udpAcceptor) dispatch(addr *net.UDPAddr, data []byte) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	select {
+	case <-u.closed:
+		return
+	default:
+	}
+	key := addr.String()
+	t := u.transports[key]
+	if t == nil {
+		t = &udpServerTransport{UDPConn: u.listener, owner: u, raddr: addr,
+			receivedQueue: make(chan []byte, 128), closed: make(chan struct{}), changed: make(chan struct{})}
+		select {
+		case u.incoming <- t:
+			u.transports[key] = t
+		default:
+			return
+		}
+	}
+	// A slow peer must not prevent the listener from serving other peers.
+	select {
+	case t.receivedQueue <- bytes.Clone(data):
+	default:
+	}
 }
