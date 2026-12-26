@@ -14,6 +14,7 @@ import (
 type ResponseWriter interface {
 	http.ResponseWriter
 	http.Flusher
+	io.Closer
 
 	Request() *http.Request
 }
@@ -21,7 +22,7 @@ type ResponseWriter interface {
 var bufioWriterPool sync.Pool
 
 // NewResponseWriter creates an HTTP response writer. Flush may be called
-// repeatedly. Call Close via io.Closer to finish the response and release
+// repeatedly. Call Close to finish the response and release
 // the buffer. Handler does this automatically.
 func NewResponseWriter(request *http.Request, writer io.Writer) ResponseWriter {
 
@@ -72,6 +73,9 @@ func (r *responseWriter) WriteHeader(statusCode int) {
 	if r.wroteHeader || r.writer == nil {
 		return
 	}
+	if statusCode < 100 || statusCode > 999 {
+		panic(fmt.Sprintf("invalid HTTP status %d", statusCode))
+	}
 	header := r.Header().Clone()
 	if informational(statusCode) {
 		header.Del("Content-Length")
@@ -90,16 +94,18 @@ func (r *responseWriter) WriteHeader(statusCode int) {
 			header.Del("Content-Length")
 		}
 	} else {
-		if value := header.Get("Content-Length"); value != "" {
+		values := header.Values("Content-Length")
+		header.Del("Content-Length")
+		if len(values) == 1 {
+			value := values[0]
 			if n, err := strconv.ParseInt(value, 10, 64); err == nil && n >= 0 {
 				r.length = n
-			} else {
-				header.Del("Content-Length")
+				header.Set("Content-Length", strconv.FormatInt(n, 10))
 			}
 		}
 		chunked := strings.EqualFold(header.Get("Transfer-Encoding"), "chunked")
+		header.Del("Transfer-Encoding")
 		if !r.request.ProtoAtLeast(1, 1) {
-			header.Del("Transfer-Encoding")
 			chunked = false
 		}
 		if chunked || (r.length < 0 && r.request.ProtoAtLeast(1, 1) && !r.request.Close) {
@@ -110,6 +116,9 @@ func (r *responseWriter) WriteHeader(statusCode int) {
 			for _, line := range header.Values("Trailer") {
 				for _, key := range strings.Split(line, ",") {
 					key = http.CanonicalHeaderKey(strings.TrimSpace(key))
+					if key == "" || key == "Transfer-Encoding" || key == "Trailer" || key == "Content-Length" {
+						continue
+					}
 					header.Del(key)
 					r.trailers = append(r.trailers, key)
 				}
@@ -202,6 +211,10 @@ func (r *responseWriter) Close() (err error) {
 		_, _ = r.writer.WriteString("\r\n")
 	} else if r.length >= 0 && r.written != r.length {
 		r.request.Close = true
+		if err := r.writer.Flush(); err != nil {
+			return err
+		}
+		return io.ErrUnexpectedEOF
 	}
 	return r.writer.Flush()
 }

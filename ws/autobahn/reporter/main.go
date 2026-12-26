@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -8,7 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ import (
 
 var (
 	verbose = flag.Bool("verbose", false, "be verbose")
-	web     = flag.String("http", "", "open web browser instead")
+	web     = flag.String("http", "", "serve the report on this address")
 )
 
 const (
@@ -31,7 +32,6 @@ const (
 
 func failing(behavior string) bool {
 	switch behavior {
-	// case statusUnclean, statusFailed, statusNonStrict: // we should probably fix the nonstrict as well at some point
 	case statusUnclean, statusFailed:
 		return true
 	default:
@@ -65,7 +65,7 @@ func (c *statusCounter) Inc(s string) {
 	case statusFailed:
 		c.Failed++
 	default:
-		panic(fmt.Sprintf("unexpected status %q", s))
+		log.Fatalf("unexpected status %q", s)
 	}
 }
 
@@ -77,7 +77,7 @@ func main() {
 		log.Fatalf("Usage: %s [options] <report-path>", os.Args[0])
 	}
 
-	base := path.Dir(flag.Arg(0))
+	base := filepath.Dir(flag.Arg(0))
 
 	if addr := *web; addr != "" {
 		http.HandleFunc("/", handlerIndex())
@@ -89,10 +89,13 @@ func main() {
 	}
 
 	var report report
-	if err := decodeFile(os.Args[1], &report); err != nil {
+	if err := decodeFile(flag.Arg(0), &report); err != nil {
 		log.Fatal(err)
 	}
 
+	if len(report) == 0 {
+		log.Fatal("empty report")
+	}
 	var servers []string
 	for s := range report {
 		servers = append(servers, s)
@@ -110,6 +113,9 @@ func main() {
 			counter    statusCounter
 		)
 
+		if len(report[server]) == 0 {
+			log.Fatalf("no cases for %s", server)
+		}
 		var cases []string
 		for id := range report[server] {
 			cases = append(cases, id)
@@ -119,7 +125,10 @@ func main() {
 			c := report[server][id]
 
 			var r entryReport
-			err := decodeFile(path.Join(base, c.ReportFile), &r)
+			if !filepath.IsLocal(c.ReportFile) {
+				log.Fatal("invalid report filename")
+			}
+			err := decodeFile(filepath.Join(base, c.ReportFile), &r)
 			if err != nil {
 				log.Fatal(err)
 			}
@@ -211,30 +220,21 @@ func compareBySegment(a, b string) int {
 	as := strings.Split(a, ".")
 	bs := strings.Split(b, ".")
 	for i := 0; i < min(len(as), len(bs)); i++ {
-		ax := mustInt(as[i])
-		bx := mustInt(bs[i])
-		if ax == bx {
-			continue
+		ax, ae := strconv.Atoi(as[i])
+		bx, be := strconv.Atoi(bs[i])
+		if ae != nil && be != nil {
+			if d := strings.Compare(as[i], bs[i]); d != 0 {
+				return d
+			}
+		} else if ae != nil {
+			return 1
+		} else if be != nil {
+			return -1
+		} else if ax != bx {
+			return cmp.Compare(ax, bx)
 		}
-		return int(ax - bx)
 	}
-	return len(b) - len(a)
-}
-
-func mustInt(s string) int64 {
-	const bits = 32 << (^uint(0) >> 63)
-	x, err := strconv.ParseInt(s, 10, bits)
-	if err != nil {
-		panic(err)
-	}
-	return x
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return cmp.Compare(len(as), len(bs))
 }
 
 func handlerIndex() func(w http.ResponseWriter, r *http.Request) {
@@ -245,15 +245,15 @@ func handlerIndex() func(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := index.Execute(w, nil); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			log.Fatal(err)
+			log.Print(err)
 			return
 		}
 	}
 }
 
 var index = template.Must(template.New("").Parse(`
-<html>
+<html lang="en">
+<head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Autobahn reports</title></head>
 <body>
 <h1>Welcome to WebSocket test server!</h1>
 <h4>Ready to Autobahn!</h4>

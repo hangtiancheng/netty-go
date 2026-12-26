@@ -1,6 +1,8 @@
 package kcp
 
 import (
+	"fmt"
+
 	"github.com/hangtiancheng/netty-go/transport"
 	"github.com/xtaci/kcp-go/v5"
 )
@@ -14,7 +16,9 @@ func newKcpTransport(conn *kcp.UDPSession, kcpOptions *Options, client bool) (*k
 	conn.SetStreamMode(true)
 	conn.SetWriteDelay(false)
 	conn.SetNoDelay(kcpOptions.NoDelay, kcpOptions.Interval, kcpOptions.Resend, kcpOptions.NoCongestion)
-	conn.SetMtu(kcpOptions.MTU)
+	if !conn.SetMtu(kcpOptions.MTU) {
+		return nil, fmt.Errorf("invalid KCP MTU %d", kcpOptions.MTU)
+	}
 	conn.SetWindowSize(kcpOptions.SndWnd, kcpOptions.RcvWnd)
 	conn.SetACKNoDelay(kcpOptions.AckNodelay)
 

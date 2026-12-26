@@ -1,140 +1,70 @@
-# netty-go ws
+# WebSocket clients and servers
 
-[![GoDoc][1]][2] [![license-Apache 2][3]][4]
+The `github.com/hangtiancheng/netty-go/ws` package provides message callbacks. Use the [WebSocket transport](../transport/README.md#websocket) to customize the upgrader or channel pipeline.
 
-[1]: https://godoc.org/github.com/hangtiancheng/netty-go/ws?status.svg
-[2]: https://godoc.org/github.com/hangtiancheng/netty-go/ws
-[3]: https://img.shields.io/badge/license-Apache%202-blue.svg
-[4]: ../LICENSE
-
-A high-level WebSocket server and client built on [netty-go](https://github.com/hangtiancheng/netty-go).
-
-The low-level WebSocket transport lives in [`../transport/websocket`](../transport/websocket).
-
-## Install
-
-```
-go get github.com/hangtiancheng/netty-go
-```
-
-## API overview
-
-```
-type Websocket
-    func NewWebsocket(options ...Option) *Websocket
-    func (ws *Websocket) Close() error
-    func (ws *Websocket) Listen(addr string) error
-    func (ws *Websocket) Open(addr string) (Conn, error)
-    func (ws *Websocket) ServeHTTP(w http.ResponseWriter, r *http.Request)
-    func (ws *Websocket) UpgradeHTTP(w http.ResponseWriter, r *http.Request) (Conn, error)
-
-type Option
-    func WithAsyncWrite(writeQueueSize int, writeForever bool) Option
-    func WithBinary() Option
-    func WithBufferSize(readBufferSize, writeBufferSize int) Option
-    func WithCompress(compressLevel int, compressThreshold int64) Option
-    func WithClientHeader(header http.Header) Option
-    func WithDialer(dialer Dialer) Option
-    func WithDialTimeout(timeout time.Duration) Option
-    func WithMaxFrameSize(maxFrameSize int64) Option
-    func WithNoDelay(noDelay bool) Option
-    func WithServerHeader(header http.Header) Option
-    func WithServeMux(serveMux *http.ServeMux) Option
-    func WithServeTLS(tls *tls.Config) Option
-    func WithValidUTF8() Option
-```
-
-## Easy to use
-
-> Note: `ws` does not support mixed text and binary messages in the same connection. Use the `WithBinary` option to switch to binary message mode.
-
-### server
+## Echo server
 
 ```go
-server := ws.NewWebsocket()
+package main
 
-server.OnOpen = func(conn ws.Conn) {
-    fmt.Println("OnOpen: ", conn.RemoteAddr())
-}
+import (
+    "errors"
+    "log"
 
-server.OnData = func(conn ws.Conn, data []byte) {
-    fmt.Println("OnData: ", conn.RemoteAddr(), ", message: ", string(data))
-    conn.Write(data)
-}
+    "github.com/hangtiancheng/netty-go/ws"
+)
 
-server.OnClose = func(conn ws.Conn, err error) {
-    fmt.Println("OnClose: ", conn.RemoteAddr(), ", error: ", err)
-}
-
-fmt.Println("listening websocket connections ....")
-
-if err := server.Listen("ws://127.0.0.1:9527/ws"); nil != err {
-    panic(err)
-}
-```
-
-### client
-
-```go
-client := ws.NewWebsocket()
-
-client.OnOpen = func(conn ws.Conn) {
-    fmt.Println("OnOpen: ", conn.RemoteAddr())
-    conn.Write([]byte("hello world"))
-}
-
-client.OnData = func(conn ws.Conn, data []byte) {
-    fmt.Println("OnData: ", conn.RemoteAddr(), ", message: ", string(data))
-}
-
-client.OnClose = func(conn ws.Conn, err error) {
-    fmt.Println("OnClose: ", conn.RemoteAddr(), ", error: ", err)
-}
-
-fmt.Println("open websocket connection ...")
-
-if _, err := client.Open("ws://127.0.0.1:9527/ws"); nil != err {
-    panic(err)
+func main() {
+    server := ws.NewWebsocket(ws.WithMaxFrameSize(1<<20), ws.WithValidUTF8())
+    defer server.Close()
+    server.OnData = func(c ws.Conn, b []byte) {
+        if err := c.Write(b); err != nil {
+            log.Print(err)
+            _ = c.Close()
+        }
+    }
+    if err := server.Listen("ws://127.0.0.1:9527/ws"); err != nil && !errors.Is(err, ws.ErrServerClosed) {
+        log.Print(err)
+    }
 }
 ```
 
-### upgrade from an HTTP server
+Run `make ws-client` to test the server. For an existing HTTP service, register `mux.Handle("/ws", server)` and start the HTTP server in place of calling Listen. To upgrade manually, call `server.UpgradeHTTP(w, r)`. The upgrader normally writes its own handshake error response. Close both the HTTP server and WebSocket instance on shutdown.
 
-```go
-server := ws.NewWebsocket()
+See [client.go](../examples/websocket/client/client.go) for the client setup. Register callbacks before calling `client.Open(url)`. Callbacks may run before Open returns, so use the connection passed to the callback. After a successful connection, wait on `<-conn.Context().Done()` for termination.
 
-server.OnOpen = func(conn ws.Conn) {
-    fmt.Println("OnOpen: ", conn.RemoteAddr())
-}
+## Lifecycle
 
-server.OnData = func(conn ws.Conn, data []byte) {
-    fmt.Println("OnData: ", conn.RemoteAddr(), ", message: ", string(data))
-    conn.Write(data)
-}
+- Set OnOpen, OnData, and OnClose before startup and keep them unchanged while running. Different connections can invoke callbacks concurrently. OnData receives complete messages, including empty ones.
+- `Header()` returns request headers on the server and response headers on the client. Use `Request()` for the path and query. `SetUserdata` replaces or clears connection data. Synchronize access to mutable objects yourself.
+- `WriteClose(code, reason)` sends a close frame. `Conn.Close()` releases the connection. `Websocket.Close()` closes all listeners and connections owned by the instance. A closed instance cannot restart. Use `var e ws.ClosedError` and `errors.As(err, &e)` to retrieve a peer's close code and reason.
+- `SetDeadline`, `SetReadDeadline`, and `SetWriteDeadline` take absolute times. Reconnect after a read timeout because Gorilla cannot resume reading after a failed read.
 
-server.OnClose = func(conn ws.Conn, err error) {
-    fmt.Println("OnClose: ", conn.RemoteAddr(), ", error: ", err)
-}
+## Options
 
-fmt.Println("upgrade websocket connections ....")
+| Option | Purpose |
+| --- | --- |
+| `WithBinary()` | Switch from text-only to binary-only messages. |
+| `WithEchoMode()` | Accept both text and binary messages. Writes use the latest inbound opcode. Write synchronously inside OnData. |
+| `WithValidUTF8()`, `WithMaxFrameSize(n)` | Validate text and bound the complete incoming message in bytes. Set a positive size limit. |
+| `WithBufferSize(read, write)`, `WithNoDelay(bool)` | Adjust working buffers and TCP NoDelay. |
+| `WithAsyncWrite(n, wait)` | Writes are synchronous by default. A positive queue size enables asynchronous writes. A full queue either waits or returns netty.ErrAsyncNoSpace. |
+| `WithCompress(level, threshold)` | Set the flate compression level and minimum size in bytes. |
+| `WithClientHeader(h)`, `WithServerHeader(h)` | Add handshake request or response headers. |
+| `WithServeMux(mux)`, `WithServeTLS(cfg)` | Configure regular HTTP routes and TLS. |
+| `WithDialer(d)`, `WithDialTimeout(d)` | Set the dialer and handshake timeout. DialContext takes precedence when available. |
 
-http.Handle("/ws", server)
+## Autobahn interoperability tests
 
-if err := http.ListenAndServe(":9527", nil); nil != err {
-    panic(err)
-}
-```
+Install the [development tools](../README.md#chat-styles-and-pnpm) with `pnpm install --frozen-lockfile`. The [TypeScript runner](../scripts/autobahn.ts) requires Go and Docker with a Linux engine. Set `AUTOBAHN_IMAGE` to override the default `crossbario/autobahn-testsuite` image.
 
-## WebSocket backend
+| Test | pnpm | Make |
+| --- | --- | --- |
+| Go server | `pnpm run autobahn:server` | `make autobahn-server` |
+| Go client | `pnpm run autobahn:client` | `make autobahn-client` |
 
-The implementation uses `github.com/gorilla/websocket`. `WithMaxFrameSize` limits the complete message, including all fragments and decompressed data. Compression uses no context takeover.
+The server test builds a Linux executable for the Docker engine architecture. The Go server and the [fuzzing client](autobahn/config/fuzzingclient.json) share a network namespace. WS port 3000 and WSS port 3001 stay inside Docker.
 
-HTTP upgrades use Gorilla's default origin policy: absent origins and origins matching the request host are accepted. Applications that need a custom origin policy can use the transport's `HTTPUpgrader` and configure its Gorilla `Upgrader.CheckOrigin`. See the [transport documentation](../transport/README.md#websocket-transport) for low-level configuration details.
+The client test publishes the [fuzzing server](autobahn/config/fuzzingserver.json) at 127.0.0.1:9001. The Go client requests the case count and runs each case with a 90-second timeout.
 
-## Associated
-
-- https://github.com/hangtiancheng/netty-go
-- https://github.com/hangtiancheng/netty-go/tree/main/transport/websocket
-- https://github.com/gorilla/websocket
-- https://github.com/lesismal/go-websocket-benchmark
-- https://github.com/crossbario/autobahn-testsuite
+Each run prints its own report directory. The server index is `index.json` and the client index is `clients/index.json`. The reporter exits with a nonzero status for FAILED or UNCLEAN results, empty reports, and read errors. Run `go run ./ws/autobahn/reporter -verbose <index-path>` to inspect results. Use `-http 127.0.0.1:9002` to browse a trusted report directory locally.

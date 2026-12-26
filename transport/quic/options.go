@@ -3,6 +3,7 @@ package quic
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 
 	"github.com/hangtiancheng/netty-go/transport"
 	"github.com/quic-go/quic-go"
@@ -50,6 +51,9 @@ type contextKey struct{}
 // WithOptions to wrap the quic options
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
+		if option == nil {
+			return errors.New("nil quic options")
+		}
 		config := *option
 		if config.TLS != nil {
 			config.TLS = config.TLS.Clone()

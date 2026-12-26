@@ -3,6 +3,7 @@ package kcp
 import (
 	"context"
 	"crypto/sha1"
+	"errors"
 	"strings"
 
 	"github.com/hangtiancheng/netty-go/transport"
@@ -12,7 +13,7 @@ import (
 
 // DefaultOptions default kcp options
 var DefaultOptions = (&Options{
-	Key:          "it's a secrecy",
+	Key:          "",
 	Crypt:        "",
 	Mode:         "fast",
 	MTU:          1350,
@@ -51,7 +52,19 @@ type Options struct {
 
 // Apply the kcp mode & encryption options
 func (o *Options) Apply() *Options {
+	if err := o.apply(); err != nil {
+		panic(err)
+	}
+	return o
+}
 
+func (o *Options) apply() error {
+	if o.SndWnd <= 0 || o.RcvWnd <= 0 || o.MTU <= 0 || o.SockBuf <= 0 {
+		return errors.New("invalid KCP windows, MTU or socket buffer")
+	}
+	if o.DataShard < 0 || o.ParityShard < 0 || (o.DataShard == 0) != (o.ParityShard == 0) || o.DataShard > 256 || o.ParityShard > 256-o.DataShard {
+		return errors.New("invalid KCP FEC shard counts")
+	}
 	switch strings.ToLower(o.Mode) {
 	case "normal":
 		o.NoDelay, o.Interval, o.Resend, o.NoCongestion = 0, 40, 2, 1
@@ -61,6 +74,15 @@ func (o *Options) Apply() *Options {
 		o.NoDelay, o.Interval, o.Resend, o.NoCongestion = 1, 20, 2, 1
 	case "fast3":
 		o.NoDelay, o.Interval, o.Resend, o.NoCongestion = 1, 10, 2, 1
+	case "", "manual":
+	default:
+		return errors.New("unknown KCP mode")
+	}
+	if o.Crypt == "" {
+		return nil
+	}
+	if o.Key == "" && !strings.EqualFold(o.Crypt, "none") {
+		return errors.New("KCP cipher requires an explicit key")
 	}
 
 	pass := pbkdf2.Key([]byte(o.Key), []byte("kcp-go"), 4096, 32, sha1.New)
@@ -94,13 +116,9 @@ func (o *Options) Apply() *Options {
 	case "salsa20":
 		o.Block, err = kcp.NewSalsa20BlockCrypt(pass)
 	default:
+		return errors.New("unsupported KCP cipher")
 	}
-
-	if nil != err {
-		panic(err)
-	}
-
-	return o
+	return err
 }
 
 type contextKey struct{}
@@ -108,9 +126,14 @@ type contextKey struct{}
 // WithOptions to wrap the kcp options
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
+		if option == nil {
+			return errors.New("nil kcp options")
+		}
 		config := *option
-
-		options.Context = context.WithValue(options.Context, contextKey{}, config.Apply())
+		if err := config.apply(); err != nil {
+			return err
+		}
+		options.Context = context.WithValue(options.Context, contextKey{}, &config)
 		return nil
 	}
 }

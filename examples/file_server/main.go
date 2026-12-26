@@ -1,8 +1,11 @@
 package main
 
 import (
+	"flag"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec/xhttp"
@@ -11,8 +14,15 @@ import (
 func main() {
 
 	// http file server handler.
+	dir := flag.String("dir", "examples", "directory to serve")
+	flag.Parse()
+	root, err := os.OpenRoot(*dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer root.Close()
 	httpMux := http.NewServeMux()
-	httpMux.Handle("/", http.StripPrefix("/", http.FileServer(http.Dir("./"))))
+	httpMux.Handle("GET /", http.FileServerFS(root.FS()))
 
 	// channel pipeline initializer.
 	setupCodec := func(channel netty.Channel) {
@@ -26,8 +36,8 @@ func main() {
 	}
 
 	// setup bootstrap & startup server.
-	netty.NewBootstrap(netty.WithChildInitializer(setupCodec)).
-		Listen("0.0.0.0:8080").Sync()
+	log.Fatal(netty.NewBootstrap(netty.WithChildInitializer(setupCodec)).
+		Listen("127.0.0.1:8080").Sync())
 }
 
 type httpStateHandler struct{}

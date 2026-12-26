@@ -1,3 +1,4 @@
+// Package utils contains shared codec and I/O helpers.
 package utils
 
 import (

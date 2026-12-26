@@ -1,3 +1,4 @@
+// Package xhttp adapts HTTP/1 requests, responses and http.Handler to channel pipelines.
 package xhttp
 
 import (

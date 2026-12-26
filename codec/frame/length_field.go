@@ -11,15 +11,18 @@ import (
 	"github.com/hangtiancheng/netty-go/internal/utils"
 )
 
-// LengthFieldCodec create a length field based codec
+// LengthFieldCodec reads frames of offset + width + field + adjustment bytes.
+// Writes take a prefix of offset bytes followed by the body. The codec
+// inserts the encoded body length minus adjustment after the prefix.
 func LengthFieldCodec(
-	byteOrder binary.ByteOrder, // 字节序, 大端 & 小端
-	maxFrameLength int, // 允许的最大数据包长度
-	lengthFieldOffset int, // 长度域的偏移量, 表示跳过指定长度个字节后的才是长度域
-	lengthFieldLength int, // 记录该帧数据长度的字段本身的长度 1, 2, 4, 8
-	lengthAdjustment int, // 包长度调整的大小, 长度域的数值表示的长度加上这个修正值表示的就是带 header 的包长度
-	initialBytesToStrip int, // 拿到一个完整的数据包后向业务解码器传递前, 应该跳过多少字节
+	byteOrder binary.ByteOrder, // Byte order of the length field
+	maxFrameLength int, // Maximum total frame size in bytes
+	lengthFieldOffset int, // Bytes before the length field
+	lengthFieldLength int, // Field width in bytes (1, 2, 4 or 8)
+	lengthAdjustment int, // Add this value to the field to get the payload size
+	initialBytesToStrip int, // Bytes to skip before forwarding the frame
 ) codec.Codec {
+	utils.AssertIf(byteOrder == nil && lengthFieldLength != 1, "missing byte order")
 	utils.AssertIf(maxFrameLength <= 0, "maxFrameLength must be a positive integer")
 	utils.AssertIf(lengthFieldOffset < 0, "lengthFieldOffset must be a non-negative integer")
 	utils.AssertIf(initialBytesToStrip < 0, "initialBytesToStrip must be a non-negative integer")
@@ -35,7 +38,6 @@ func LengthFieldCodec(
 		lengthFieldLength:   lengthFieldLength,
 		lengthAdjustment:    lengthAdjustment,
 		initialBytesToStrip: initialBytesToStrip,
-		OutboundHandler:     LengthFieldPrepender(byteOrder, lengthFieldLength, 0, false),
 	}
 }
 
@@ -46,9 +48,6 @@ type lengthFieldCodec struct {
 	lengthFieldLength   int
 	lengthAdjustment    int
 	initialBytesToStrip int
-
-	// default encoder
-	netty.OutboundHandler
 }
 
 func (*lengthFieldCodec) CodecName() string {
@@ -100,7 +99,18 @@ func (l *lengthFieldCodec) HandleRead(ctx netty.InboundContext, message netty.Me
 		utils.AssertIf(nil != err || int64(l.initialBytesToStrip) != n, "initialBytesToStrip: %d -> %d, %w", l.initialBytesToStrip, n, err)
 	}
 
-	ctx.HandleRead(frameReader)
+	ctx.HandleRead(io.LimitReader(frameReader, frameLength-int64(l.initialBytesToStrip)))
+}
+
+// The caller supplies any prefix before the length field, followed by the payload.
+func (l *lengthFieldCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {
+	data := utils.MustToBytes(message)
+	utils.AssertIf(len(data) < l.lengthFieldOffset || len(data) > l.maxFrameLength-l.lengthFieldLength, "invalid outgoing frame length %d", len(data))
+	body := data[l.lengthFieldOffset:]
+	length := int64(len(body)) - int64(l.lengthAdjustment)
+	field := packFieldLength(l.byteOrder, l.lengthFieldLength, length)
+	header := append(data[:l.lengthFieldOffset:l.lengthFieldOffset], field...)
+	ctx.HandleWrite([][]byte{header, body})
 }
 
 func unpackFieldLength(byteOrder binary.ByteOrder, fieldLen int, buff []byte) (frameLength int64) {

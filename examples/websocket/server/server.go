@@ -13,7 +13,7 @@ func main() {
 	header.Add("server-time", time.Now().String())
 
 	// create websocket instance
-	server := ws.NewWebsocket(ws.WithServerHeader(header))
+	server := ws.NewWebsocket(ws.WithMaxFrameSize(1<<20), ws.WithValidUTF8(), ws.WithServerHeader(header))
 
 	// setup OnOpen handler
 	server.OnOpen = func(conn ws.Conn) {

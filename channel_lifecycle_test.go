@@ -1,6 +1,7 @@
 package netty
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -354,5 +355,35 @@ func TestCloseInsideActivation(t *testing.T) {
 	p.ServeChannel(c)
 	if !slices.Equal(order, []string{"return", "inactive"}) {
 		t.Fatalf("activation order %v", order)
+	}
+}
+
+func TestConsumedEOF(t *testing.T) {
+	left, right := net.Pipe()
+	right.Close()
+	p := NewPipeline()
+	done := make(chan error, 1)
+	p.AddLast(InboundHandlerFunc(func(ctx InboundContext, m Message) {
+		_, _ = io.ReadAll(m.(io.Reader))
+	}), InactiveHandlerFunc(func(_ InactiveContext, e Exception) { done <- e }))
+	ch := NewChannel()(1, t.Context(), p, transport.NewTransport(left, 0, 0), AsyncExecutor())
+	defer ch.Close(nil)
+	p.ServeChannel(ch)
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("consumed EOF retried")
+	}
+}
+
+func TestReadFromCountsAcceptedBytes(t *testing.T) {
+	c, tr, _ := newPoolTestChannel(t.Context(), 0, false)
+	defer c.Close(nil)
+	tr.writeErr = io.ErrClosedPipe
+	if n, err := c.ReadFrom(bytes.NewReader([]byte("test"))); n != 0 || err != tr.writeErr {
+		t.Fatalf("%d %v", n, err)
 	}
 }

@@ -1,10 +1,13 @@
+// Package websocket adapts Gorilla WebSocket connections to message-oriented transports.
 package websocket
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/hangtiancheng/netty-go/transport"
@@ -85,9 +88,9 @@ func (w *websocketFactory) Listen(options *transport.Options) (transport.Accepto
 
 	// Keep upgrades local to this listener. The caller's mux may be reused
 	// by multiple servers and must not retain a closed acceptor.
-	routes := http.NewServeMux()
-	for _, router := range routers {
-		routes.HandleFunc(router, wa.upgradeHTTP)
+	routes, err := wa.routes(routers)
+	if err != nil {
+		return nil, err
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A catch-all upgrade route must not capture ordinary HTTP
@@ -107,7 +110,8 @@ func (w *websocketFactory) Listen(options *transport.Options) (transport.Accepto
 	if err != nil {
 		return nil, err
 	}
-	wa.httpServer = &http.Server{Addr: listen.Addr().String(), Handler: handler, TLSConfig: wsOptions.TLS}
+	wa.addr = listen.Addr()
+	wa.httpServer = &http.Server{Addr: listen.Addr().String(), ReadHeaderTimeout: 10 * time.Second, Handler: handler, TLSConfig: wsOptions.TLS}
 	ready := &readyListener{Listener: listen, ready: make(chan struct{})}
 	failed := make(chan error, 1)
 	go func() {
@@ -186,12 +190,26 @@ type acceptEvent struct {
 }
 
 type wsAcceptor struct {
+	addr         net.Addr
 	httpServer   *http.Server
 	incoming     chan acceptEvent
 	closedSignal chan struct{}
 	wsOptions    *Options
 	once         sync.Once
 	enqueueMu    sync.RWMutex
+}
+
+func (w *wsAcceptor) routes(patterns []string) (mux *http.ServeMux, err error) {
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("invalid WebSocket route: %v", e)
+		}
+	}()
+	mux = http.NewServeMux()
+	for _, pattern := range patterns {
+		mux.HandleFunc(pattern, w.upgradeHTTP)
+	}
+	return mux, nil
 }
 
 func (w *wsAcceptor) upgradeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -216,6 +234,8 @@ func (w *wsAcceptor) upgradeHTTP(writer http.ResponseWriter, request *http.Reque
 	case <-w.closedSignal:
 		_ = conn.Close()
 	case w.incoming <- acceptEvent{conn: conn, request: request}:
+	default:
+		_ = conn.Close()
 	}
 }
 
@@ -258,3 +278,5 @@ func (w *wsAcceptor) Close() (err error) {
 	})
 	return
 }
+
+func (a *wsAcceptor) Addr() net.Addr { return a.addr }

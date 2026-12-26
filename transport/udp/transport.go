@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -228,4 +229,12 @@ func writePackets(w io.Writer, packets transport.Buffers) (int64, error) {
 		}
 	}
 	return total, nil
+}
+
+func (*udpServerTransport) TerminalReadError(err error) bool { return terminalRead(err) }
+func (*udpClientTransport) TerminalReadError(err error) bool { return terminalRead(err) }
+
+func terminalRead(err error) bool {
+	var ne net.Error
+	return err != io.EOF && (!errors.As(err, &ne) || !ne.Timeout())
 }

@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/url"
 	"strings"
@@ -35,6 +36,9 @@ func (lo *Options) AddressWithoutHost() string {
 // Apply options
 func (lo *Options) Apply(options ...Option) error {
 	for _, option := range options {
+		if option == nil || lo.Context == nil {
+			return errors.New("missing transport option or context")
+		}
 		if err := option(lo); nil != err {
 			return err
 		}
@@ -57,6 +61,9 @@ func withAddress(address string) Option {
 			address = "//" + address
 		}
 		options.Address, err = url.Parse(address)
+		if err == nil && options.Address.Host == "" {
+			return errors.New("missing transport host or port")
+		}
 		// default path: /
 		if options.Address != nil && "" == options.Address.Path {
 			options.Address.Path = "/"
@@ -68,6 +75,9 @@ func withAddress(address string) Option {
 // WithContext to hold other configure pass by context.WithValue
 func WithContext(ctx context.Context) Option {
 	return func(options *Options) error {
+		if ctx == nil {
+			return errors.New("missing transport context")
+		}
 		options.Context = ctx
 		return nil
 	}

@@ -1,3 +1,4 @@
+// Package udp maps UDP source addresses to logical sessions on a shared socket.
 package udp
 
 import (
@@ -158,3 +159,5 @@ func (u *udpAcceptor) dispatch(addr *net.UDPAddr, data []byte) {
 	default:
 	}
 }
+
+func (a *udpAcceptor) Addr() net.Addr { return a.listener.LocalAddr() }

@@ -17,6 +17,7 @@ func (*responseCodec) HandleWrite(ctx netty.OutboundContext, message netty.Messa
 	case *http.Response:
 		utils.Assert(r.Write(ctx.Channel().Writer()))
 	case ResponseWriter:
+		utils.Assert(r.Close())
 	default:
 		utils.Assert(fmt.Errorf("unrecognized type: %T", message))
 	}

@@ -121,7 +121,7 @@ func TestFragmentedUTF8AndControlFrames(t *testing.T) {
 	}
 	// Exceed Gorilla's write buffer to produce continuation frames and split
 	// multi-byte runes across the transport's one-byte reads.
-	want := bytes.Repeat([]byte("中文🙂"), 1000)
+	want := bytes.Repeat([]byte("\u2605\u20ac\U0001f642"), 1000)
 	if _, err := writer.Write(want[:6001]); err != nil {
 		t.Fatal(err)
 	}

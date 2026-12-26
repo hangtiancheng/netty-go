@@ -128,3 +128,11 @@ func TestJSONCloseStopsDispatch(t *testing.T) {
 		}
 	})
 }
+
+func TestJSONBeyondDecoderBuffer(t *testing.T) {
+	n := 0
+	JSONCodec(false, false).HandleRead(MockHandlerContext{MockHandleRead: func(netty.Message) { n++ }}, "{}"+strings.Repeat(" ", 1024)+"{}")
+	if n != 2 {
+		t.Fatalf("got %d objects", n)
+	}
+}

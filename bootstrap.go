@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 
 	"github.com/hangtiancheng/netty-go/transport"
 	"github.com/hangtiancheng/netty-go/transport/tcp"
 )
 
-// ErrServerClosed is returned by the Server call Shutdown or Close.
+// ErrServerClosed signals listener shutdown or a closed bootstrap.
 var ErrServerClosed = errors.New("netty: Server closed")
 
 // Bootstrap makes it easy to bootstrap a channel
@@ -21,11 +22,11 @@ type Bootstrap interface {
 	Listen(url string, option ...transport.Option) Listener
 	// Connect to remote endpoint
 	Connect(url string, option ...transport.Option) (Channel, error)
-	// Shutdown boostrap
+	// Shutdown stops listeners and channels.
 	Shutdown()
 }
 
-// NewBootstrap create a new Bootstrap with default config.
+// NewBootstrap creates a TCP bootstrap and applies the supplied options.
 func NewBootstrap(option ...Option) Bootstrap {
 
 	opts := &bootstrapOptions{
@@ -159,7 +160,7 @@ func (bs *bootstrap) Connect(url string, option ...transport.Option) (Channel, e
 func (bs *bootstrap) Listen(url string, option ...transport.Option) Listener {
 	l := &listener{bs: bs, url: url, option: option}
 	if _, loaded := bs.listeners.LoadOrStore(url, l); loaded {
-		panic(fmt.Errorf("duplicate listener: %s", url))
+		l.registrationErr = fmt.Errorf("duplicate listener: %s", url)
 	}
 	return l
 }
@@ -181,27 +182,38 @@ func (bs *bootstrap) Shutdown() {
 	}
 }
 
+// Listener binds one address and dispatches accepted channels.
 type Listener interface {
-	// Acquire listen announces on the local network address
+	// Addr returns the bound address after Acquire, or nil before binding.
+	Addr() net.Addr
+	// Acquire binds the configured address. Repeated calls are idempotent.
 	Acquire() error
 	// Close the listener
 	Close() error
-	// Sync waits for this listener until it is done
+	// Sync acquires, accepts and closes the listener before returning.
 	Sync() error
-	// Async nonblock waits for this listener
+	// Async runs Sync on the configured executor and reports its result.
 	Async(func(error))
 }
 
 // impl Listener
 type listener struct {
-	bs       *bootstrap
-	url      string
-	option   []transport.Option
-	options  *transport.Options
-	acceptor transport.Acceptor
-	mu       sync.Mutex
-	closed   bool
-	stop     func()
+	bs              *bootstrap
+	url             string
+	option          []transport.Option
+	options         *transport.Options
+	acceptor        transport.Acceptor
+	mu              sync.Mutex
+	closed          bool
+	registrationErr error
+	stop            func()
+}
+
+func (l *listener) Addr() net.Addr {
+	if a := l.Acceptor(); a != nil {
+		return a.Addr()
+	}
+	return nil
 }
 
 // Acceptor returned the acceptor
@@ -211,12 +223,15 @@ func (l *listener) Acceptor() transport.Acceptor {
 	return l.acceptor
 }
 
-// Acquire listen announces on the local network address
+// Acquire binds the configured address. Repeated calls are idempotent.
 func (l *listener) Acquire() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.bs.Context().Err() != nil {
 		return ErrServerClosed
+	}
+	if l.registrationErr != nil {
+		return l.registrationErr
 	}
 	if l.acceptor != nil {
 		return nil
@@ -270,6 +285,7 @@ func (l *listener) Close() error {
 
 // Sync accept new transport from listener
 func (l *listener) Sync() error {
+	defer l.Close()
 	if err := l.Acquire(); err != nil {
 		return err
 	}
@@ -295,6 +311,9 @@ func (l *listener) Sync() error {
 // Async accept new transport from listener
 func (l *listener) Async(fn func(err error)) {
 	l.bs.executor.Exec(func() {
-		fn(l.Sync())
+		err := l.Sync()
+		if fn != nil {
+			fn(err)
+		}
 	})
 }

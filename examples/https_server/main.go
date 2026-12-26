@@ -1,11 +1,14 @@
 package main
 
 import (
+	stdtls "crypto/tls"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec/xhttp"
+	"github.com/hangtiancheng/netty-go/internal/localcert"
 	"github.com/hangtiancheng/netty-go/transport/tls"
 )
 
@@ -28,8 +31,12 @@ func main() {
 	}
 
 	// setup bootstrap & startup server.
-	netty.NewBootstrap(netty.WithChildInitializer(setupCodec), netty.WithTransport(tls.New())).
-		Listen("0.0.0.0:8080", tls.WithOptions(&tls.Options{CertFile: "cert.pem", KeyFile: "key.pem"})).Sync()
+	cert, err := localcert.New()
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(netty.NewBootstrap(netty.WithChildInitializer(setupCodec), netty.WithTransport(tls.New())).
+		Listen("127.0.0.1:8443", tls.WithOptions(&tls.Options{TLS: &stdtls.Config{Certificates: []stdtls.Certificate{cert}}})).Sync())
 }
 
 type httpStateHandler struct{}

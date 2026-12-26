@@ -16,13 +16,14 @@ import (
 
 func TestBootstrap(t *testing.T) {
 
+	idle := make(chan struct{}, 2)
 	pipelineInitializer := func(channel Channel) {
 		channel.Pipeline().
 			AddLast(delimiterCodec{maxFrameLength: 1024, delimiter: []byte("$"), stripDelimiter: true}).
 			AddLast(ReadIdleHandler(time.Second), WriteIdleHandler(time.Second)).
 			AddLast(&textCodec{}).
 			AddLast(&echoHandler{}).
-			AddLast(&eventHandler{})
+			AddLast(&eventHandler{done: idle})
 	}
 
 	tcpOptions := &tcp.Options{
@@ -40,34 +41,41 @@ func TestBootstrap(t *testing.T) {
 		WithTransport(tcp.New()),
 	)
 
-	l := bs.Listen("127.0.0.1:9527", tcp.WithOptions(tcpOptions))
+	defer bs.Shutdown()
+	l := bs.Listen("127.0.0.1:0", tcp.WithOptions(tcpOptions))
 
 	if err := l.Acquire(); nil != err {
 		t.Fatal(err)
 	}
 
-	l.Async(func(err error) {
-		if nil != err && ErrServerClosed != err {
-			t.Fatal(err)
-		}
-	})
-
-	time.Sleep(time.Second * 2)
-
-	ch, err := bs.Connect("tcp://127.0.0.1:9527", transport.WithAttachment("netty-go"))
-	if nil != err {
+	stopped := make(chan error, 1)
+	l.Async(func(err error) { stopped <- err })
+	ch, err := bs.Connect(l.Addr().String(), transport.WithAttachment("netty-go"))
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	ch.Write("https://netty-go.com")
-
-	time.Sleep(time.Second * 3)
+	if err := ch.Write("https://netty-go.com"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-idle:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing idle events")
+	}
 	bs.Shutdown()
-	time.Sleep(time.Second)
+	select {
+	case err := <-stopped:
+		if err != ErrServerClosed {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener did not stop")
+	}
 }
 
 type eventHandler struct {
 	idleEvent int32
+	done      chan struct{}
 }
 
 func (e *eventHandler) HandleEvent(ctx EventContext, event Event) {
@@ -76,11 +84,13 @@ func (e *eventHandler) HandleEvent(ctx EventContext, event Event) {
 	case ReadIdleEvent:
 		fmt.Println("read idle event", " isActive: ", ctx.Channel().IsActive())
 		if 2 == atomic.AddInt32(&e.idleEvent, 1) {
+			e.done <- struct{}{}
 			panic("read/write idle")
 		}
 	case WriteIdleEvent:
 		fmt.Println("write idle event", " isActive: ", ctx.Channel().IsActive())
 		if 2 == atomic.AddInt32(&e.idleEvent, 1) {
+			e.done <- struct{}{}
 			panic("read/write idle")
 		}
 	default:

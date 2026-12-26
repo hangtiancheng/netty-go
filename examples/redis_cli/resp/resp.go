@@ -1,3 +1,4 @@
+// Package resp encodes and decodes Redis RESP2 values for the console example.
 package resp
 
 import "bytes"
@@ -8,7 +9,7 @@ const (
 	SimpleKind  RespKind = '+'
 	ErrorKind   RespKind = '-'
 	IntegerKind RespKind = ':'
-	BlukKind    RespKind = '$'
+	BulkKind    RespKind = '$'
 	ArrayKind   RespKind = '*'
 )
 

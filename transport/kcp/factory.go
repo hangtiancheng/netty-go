@@ -1,6 +1,9 @@
+// Package kcp provides reliable streams over UDP using kcp-go.
 package kcp
 
 import (
+	"net"
+
 	"github.com/hangtiancheng/netty-go/transport"
 	"github.com/xtaci/kcp-go/v5"
 )
@@ -90,3 +93,5 @@ func (k *kcpAcceptor) Accept() (transport.Transport, error) {
 func (k *kcpAcceptor) Close() error {
 	return k.listener.Close()
 }
+
+func (a *kcpAcceptor) Addr() net.Addr { return a.listener.Addr() }

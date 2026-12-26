@@ -3,6 +3,7 @@ package tls
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 
 	"github.com/hangtiancheng/netty-go/transport"
 )
@@ -50,6 +51,9 @@ type contextKey struct{}
 // WithOptions to wrap the tls options
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
+		if option == nil {
+			return errors.New("nil tls options")
+		}
 		config := *option
 		if config.TLS != nil {
 			config.TLS = config.TLS.Clone()

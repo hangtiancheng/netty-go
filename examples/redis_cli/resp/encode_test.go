@@ -18,7 +18,7 @@ func TestEncode(t *testing.T) {
 		{"null", args{Null()}, "$-1\r\n", false},
 		{"simple", args{Simple("hello")}, "+hello\r\n", false},
 		{"error", args{Error("ERR oops")}, "-ERR oops\r\n", false},
-		{"bluk", args{Bluk([]byte("hello"))}, "$5\r\nhello\r\n", false},
+		{"bulk", args{Bulk([]byte("hello"))}, "$5\r\nhello\r\n", false},
 		{"int", args{Int(233)}, ":233\r\n", false},
 	}
 	for _, tt := range tests {

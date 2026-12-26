@@ -50,14 +50,14 @@ func (s *simpleRedisConsole) attachConsole(ctx netty.HandlerContext) {
 				ctx.Close(fmt.Errorf("user exit"))
 				return
 			case "help":
-				fmt.Println("help information")
+				fmt.Println("Enter a Redis command, e.g. PING, or exit to quit.")
 			default:
-				inputs := strings.Split(text, " ")
+				inputs := strings.Fields(text)
 
 				// build command.
 				var cmds = make([]resp.Value, 0, len(inputs))
 				for _, v := range inputs {
-					cmds = append(cmds, resp.BlukString(v))
+					cmds = append(cmds, resp.BulkString(v))
 				}
 
 				// send redis command.
@@ -78,7 +78,7 @@ func (s *simpleRedisConsole) attachConsole(ctx netty.HandlerContext) {
 					fmt.Println(reply.Data)
 				case len(reply.Array) > 0:
 					for index, rsp := range reply.Array {
-						fmt.Println(fmt.Sprintf(`%d) "%s"`, index+1, rsp.Data))
+						fmt.Printf("%d) %q\n", index+1, rsp.Data)
 					}
 				}
 			}

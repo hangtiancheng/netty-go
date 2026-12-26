@@ -3,11 +3,13 @@ package resp
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
+	"strings"
 )
 
 const (
-	blukchar    = '$'
+	bulkchar    = '$'
 	integerchar = ':'
 	arraychar   = '*'
 )
@@ -16,7 +18,7 @@ var (
 	crlf       = []byte{'\r', '\n'}
 	simplechar = []byte{'+'}
 	errorchar  = []byte{'-'}
-	nullbluk   = []byte("$-1\r\n")
+	nullbulk   = []byte("$-1\r\n")
 )
 
 type kind uint
@@ -25,7 +27,7 @@ const (
 	nullKind kind = iota
 	simpleKind
 	errorKind
-	blukKind
+	bulkKind
 	intKind
 	int8Kind
 	int16Kind
@@ -56,12 +58,12 @@ func Error(err string) Value {
 	return Value{kind: errorKind, s: err}
 }
 
-func BlukString(s string) Value {
-	return Value{kind: blukKind, s: s}
+func BulkString(s string) Value {
+	return Value{kind: bulkKind, s: s}
 }
 
-func Bluk(p []byte) Value {
-	return BlukString(string(p))
+func Bulk(p []byte) Value {
+	return BulkString(string(p))
 }
 
 func Int(v int) Value {
@@ -107,9 +109,15 @@ func Uint64(v uint64) Value {
 func Encode(w io.Writer, v Value) (err error) {
 	var buf [32]byte
 	b := crlf
+	if (v.kind == simpleKind || v.kind == errorKind) && strings.ContainsAny(v.s, "\r\n") {
+		return fmt.Errorf("invalid RESP line")
+	}
+	if v.kind >= uintKind && v.u64 > math.MaxInt64 {
+		return fmt.Errorf("RESP integer overflow")
+	}
 	switch v.kind {
 	case nullKind:
-		b = nullbluk
+		b = nullbulk
 	case simpleKind:
 		_, err = w.Write(simplechar)
 		if err != nil {
@@ -128,8 +136,8 @@ func Encode(w io.Writer, v Value) (err error) {
 		if err != nil {
 			return
 		}
-	case blukKind:
-		t := append(buf[:0], blukchar)
+	case bulkKind:
+		t := append(buf[:0], bulkchar)
 		t = strconv.AppendInt(t, int64(len(v.s)), 10)
 		t = append(t, '\r', '\n')
 		_, err = w.Write(t)
@@ -210,6 +218,14 @@ func EncodeResp(w io.Writer, r *Resp) (err error) {
 	b := crlf
 	switch r.Kind {
 	case SimpleKind, ErrorKind, IntegerKind:
+		if strings.ContainsAny(r.Data, "\r\n") {
+			return fmt.Errorf("invalid RESP line")
+		}
+		if r.Kind == IntegerKind {
+			if _, err := strconv.ParseInt(r.Data, 10, 64); err != nil {
+				return err
+			}
+		}
 		if 3+len(r.Data) <= 32 {
 			t := append(buf[:0], byte(r.Kind))
 			t = append(t, r.Data...)
@@ -224,9 +240,9 @@ func EncodeResp(w io.Writer, r *Resp) (err error) {
 				return
 			}
 		}
-	case BlukKind:
+	case BulkKind:
 		if r.Null {
-			b = nullbluk
+			b = nullbulk
 		} else {
 			t := append(buf[:0], '$')
 			t = strconv.AppendInt(t, int64(len(r.Data)), 10)

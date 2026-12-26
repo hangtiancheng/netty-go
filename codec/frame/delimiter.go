@@ -1,3 +1,4 @@
+// Package frame splits streams into frames and preserves packet boundaries.
 package frame
 
 import (
@@ -13,6 +14,7 @@ import (
 func DelimiterCodec(maxFrameLength int, delimiter string, stripDelimiter bool) codec.Codec {
 	utils.AssertIf(maxFrameLength <= 0, "maxFrameLength must be a positive integer")
 	utils.AssertIf(len(delimiter) <= 0, "delimiter must be nonempty string")
+	utils.AssertIf(len(delimiter) > maxFrameLength, "delimiter exceeds frame limit")
 	return &delimiterCodec{
 		maxFrameLength: maxFrameLength,
 		delimiter:      []byte(delimiter),
@@ -67,5 +69,7 @@ func (d *delimiterCodec) HandleWrite(ctx netty.OutboundContext, message netty.Me
 
 	// Queue body and delimiter together so concurrent writers cannot
 	// interleave separate writes from an io.MultiReader.
-	ctx.HandleWrite([][]byte{utils.MustToBytes(message), d.delimiter})
+	body := utils.MustToBytes(message)
+	utils.AssertIf(len(body) > d.maxFrameLength-len(d.delimiter), "frame exceeds %d bytes", d.maxFrameLength)
+	ctx.HandleWrite([][]byte{body, d.delimiter})
 }

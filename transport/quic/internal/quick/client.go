@@ -19,12 +19,19 @@ func DialContext(ctx context.Context, addr string, tlsConfig *tls.Config, quicCo
 	if err != nil {
 		return nil, err
 	}
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{}
+	}
+	network := "udp4"
+	if udpAddr.IP != nil && udpAddr.IP.To4() == nil {
+		network = "udp6"
+	}
+	udpConn, err := net.ListenUDP(network, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	if tlsConfig != nil && tlsConfig.ServerName == "" {
+	if tlsConfig.ServerName == "" {
 		tlsConfig = tlsConfig.Clone()
 		tlsConfig.ServerName, _, _ = net.SplitHostPort(addr)
 	}

@@ -43,6 +43,7 @@ type options struct {
 	readBufferSize    int
 	writeBufferSize   int
 	messageType       MessageType
+	mirror            bool
 	compressEnabled   bool
 	compressLevel     int
 	compressThreshold int64
@@ -55,6 +56,7 @@ type options struct {
 func parseOptions(opt ...Option) *options {
 	opts := &options{
 		engine:          defaultEngine,
+		dialTimeout:     gorilla.DefaultDialer.HandshakeTimeout,
 		serveMux:        http.NewServeMux(),
 		messageType:     MsgText,
 		noDelay:         true,
@@ -73,6 +75,9 @@ func (wso *options) wsOptions() *websocket.Options {
 		opCode = gorilla.BinaryMessage
 	}
 
+	if wso.mirror {
+		opCode = gorilla.BinaryMessage | gorilla.TextMessage
+	}
 	var dialer = *gorilla.DefaultDialer
 	dialer.HandshakeTimeout = wso.dialTimeout
 
@@ -89,6 +94,7 @@ func (wso *options) wsOptions() *websocket.Options {
 	return &websocket.Options{
 		TLS:               wso.tls,
 		OpCode:            opCode,
+		MirrorMessageType: wso.mirror,
 		CheckUTF8:         wso.checkUTF8,
 		MaxFrameSize:      wso.maxFrameSize,
 		ReadBufferSize:    wso.readBufferSize,
@@ -106,6 +112,12 @@ func (wso *options) wsOptions() *websocket.Options {
 }
 
 type Option func(*options)
+
+// WithEchoMode accepts both message types and mirrors the latest inbound
+// opcode. Use synchronous writes inside OnData.
+func WithEchoMode() Option {
+	return func(o *options) { o.mirror = true }
+}
 
 // WithServeMux overwrite default http.ServeMux
 func WithServeMux(serveMux *http.ServeMux) Option {

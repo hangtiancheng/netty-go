@@ -1,3 +1,4 @@
+// Package codec composes inbound and outbound handlers into named codecs.
 package codec
 
 import "github.com/hangtiancheng/netty-go"

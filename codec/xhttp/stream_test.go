@@ -152,3 +152,13 @@ func TestCallerBufferedWriter(t *testing.T) {
 		t.Fatalf("output %q %v", buf.String(), err)
 	}
 }
+
+func TestShortResponse(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	w := NewResponseWriter(req, io.Discard)
+	w.Header().Set("Content-Length", "4")
+	_, _ = w.Write([]byte("abc"))
+	if err := w.Close(); err != io.ErrUnexpectedEOF || !req.Close {
+		t.Fatalf("close %v, reusable %v", err, !req.Close)
+	}
+}

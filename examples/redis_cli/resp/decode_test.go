@@ -19,7 +19,7 @@ func TestDecoder_Decode(t *testing.T) {
 		{"simple", "+OK\r\n", args{&Resp{}}, false},
 		{"error", "-ERR unknown command 'foobar'\r\n", args{&Resp{}}, false},
 		{"integer", ":1000\r\n", args{&Resp{}}, false},
-		{"bluk", "$7\r\nfoo\nbar\r\n", args{&Resp{}}, false},
+		{"bulk", "$7\r\nfoo\nbar\r\n", args{&Resp{}}, false},
 		{"array", "*3\r\n$3\r\nfoo\r\n$-1\r\n$3\r\nbar\r\n", args{&Resp{}}, false},
 		{"array-in-array", "*2\r\n*3\r\n:1\r\n:2\r\n:3\r\n*2\r\n+Foo\r\n-Bar\r\n", args{&Resp{}}, false},
 	}
@@ -54,10 +54,23 @@ func TestInvalidOrTruncatedLengths(t *testing.T) {
 
 func TestValueOwnsBytes(t *testing.T) {
 	data := []byte("abc")
-	v := Bluk(data)
+	v := Bulk(data)
 	copy(data, "xyz")
 	var w strings.Builder
 	if err := Encode(&w, v); err != nil || w.String() != "$3\r\nabc\r\n" {
 		t.Errorf("result %q: %v", w.String(), err)
+	}
+}
+
+func TestInvalidLines(t *testing.T) {
+	for _, s := range []string{":oops\r\n", ":9223372036854775808\r\n", "+a\rb\r\n", "+123456789\r\n"} {
+		if NewDecoder(strings.NewReader(s), 10).Decode(&Resp{}) == nil {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	for _, v := range []Value{Simple("a\nb"), Error("a\rb"), Uint64(1 << 63)} {
+		if Encode(new(strings.Builder), v) == nil {
+			t.Error("invalid value accepted")
+		}
 	}
 }

@@ -2,6 +2,7 @@ package resp
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,11 +11,12 @@ import (
 
 const (
 	maxDepth    = 1024
-	maxBlukSize = 512 * 1024 * 1024
+	maxBulkSize = 512 * 1024 * 1024
 )
 
 type Decoder struct {
-	r *bufio.Reader
+	r       *bufio.Reader
+	maxLine int
 }
 
 func (d *Decoder) readLine() ([]byte, error) {
@@ -24,6 +26,9 @@ func (d *Decoder) readLine() ([]byte, error) {
 	}
 	if len(ln) < 2 || ln[len(ln)-2] != '\r' {
 		return nil, fmt.Errorf("expect terminated with CRLF")
+	}
+	if len(ln) > d.maxLine || bytes.ContainsRune(ln[:len(ln)-2], '\r') {
+		return nil, fmt.Errorf("invalid RESP line")
 	}
 	return ln[:len(ln)-2], nil
 }
@@ -46,11 +51,16 @@ func (d *Decoder) decode(r *Resp, depth int) error {
 		if err != nil {
 			return err
 		}
+		if RespKind(ch) == IntegerKind {
+			if _, err := strconv.ParseInt(string(ln), 10, 64); err != nil {
+				return err
+			}
+		}
 		*r = Resp{
 			Kind: RespKind(ch),
 			Data: string(ln),
 		}
-	case BlukKind:
+	case BulkKind:
 		ln, err := d.readLine()
 		if err != nil {
 			return err
@@ -59,8 +69,8 @@ func (d *Decoder) decode(r *Resp, depth int) error {
 		if err != nil {
 			return err
 		}
-		if n < -1 || n > maxBlukSize {
-			return fmt.Errorf("invalid bluk length: %d", n)
+		if n < -1 || n > maxBulkSize {
+			return fmt.Errorf("invalid bulk length: %d", n)
 		}
 		if n == -1 {
 			*r = Resp{
@@ -121,11 +131,14 @@ func (d *Decoder) decode(r *Resp, depth int) error {
 }
 
 func NewDecoder(r io.Reader, maxLineSize int) *Decoder {
+	if maxLineSize <= 0 {
+		maxLineSize = 4096
+	}
 	br, ok := r.(*bufio.Reader)
-	if !ok {
+	if !ok || br.Size() < maxLineSize {
 		br = bufio.NewReaderSize(r, maxLineSize)
 	}
 	return &Decoder{
-		r: br,
+		r: br, maxLine: maxLineSize,
 	}
 }

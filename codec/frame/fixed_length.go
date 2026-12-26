@@ -28,8 +28,9 @@ func (f *fixedLengthCodec) HandleRead(ctx netty.InboundContext, message netty.Me
 }
 
 func (f *fixedLengthCodec) HandleWrite(ctx netty.OutboundContext, message netty.Message) {
-	// 直接交给下一个处理器处理
-	ctx.HandleWrite(message)
+	data := utils.MustToBytes(message)
+	utils.AssertIf(len(data) != f.length, "expected %d bytes, got %d", f.length, len(data))
+	ctx.HandleWrite(data)
 }
 
 // Consume the entire frame before dispatch. A handler may ignore the

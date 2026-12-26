@@ -115,3 +115,27 @@ func TestRetainedRead(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundLimits(t *testing.T) {
+	for _, c := range []netty.CodecHandler{DelimiterCodec(4, "\r\n", true), FixedLengthCodec(2), LengthFieldCodec(binary.BigEndian, 4, 0, 2, 0, 2)} {
+		t.Run(c.CodecName(), func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("oversize write accepted")
+				}
+			}()
+			c.HandleWrite(MockHandlerContext{}, "abc")
+		})
+	}
+	c := LengthFieldCodec(binary.BigEndian, 8, 1, 1, -2, 2)
+	var wire []byte
+	c.HandleWrite(MockHandlerContext{MockHandleWrite: func(m netty.Message) { wire = utils.MustToBytes(m) }}, "Xabc")
+	if string(wire) != "X\x05abc" {
+		t.Fatalf("%q", wire)
+	}
+	c.HandleRead(MockHandlerContext{MockHandleRead: func(m netty.Message) {
+		if string(utils.MustToBytes(m)) != "abc" {
+			t.Fatal("round trip failed")
+		}
+	}}, wire)
+}

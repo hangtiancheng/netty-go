@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -15,16 +16,17 @@ import (
 
 type websocketTransport struct {
 	net.Conn
-	conn        *websocket.Conn
-	options     *Options
-	opCode      int
-	request     *http.Request
-	msgReader   io.Reader
-	messageSize int64
-	utf8Tail    []byte
-	readLocker  sync.Mutex
-	readErr     error
-	writeLocker sync.Mutex
+	conn         *websocket.Conn
+	options      *Options
+	opCode       int
+	incomingType atomic.Int32
+	request      *http.Request
+	msgReader    io.Reader
+	messageSize  int64
+	utf8Tail     []byte
+	readLocker   sync.Mutex
+	readErr      error
+	writeLocker  sync.Mutex
 }
 
 func newWebsocketTransport(conn *websocket.Conn, options *Options, request *http.Request) (*websocketTransport, error) {
@@ -83,6 +85,7 @@ func (t *websocketTransport) readMessage(p []byte) (int, error) {
 		if messageType&t.options.OpCode == 0 {
 			return 0, t.readError(websocket.CloseUnsupportedData, "unsupported data type")
 		}
+		t.incomingType.Store(int32(messageType))
 		t.msgReader = reader
 		t.messageSize = 0
 		t.utf8Tail = nil
@@ -148,7 +151,13 @@ func (t *websocketTransport) Write(p []byte) (int, error) {
 	t.writeLocker.Lock()
 	defer t.writeLocker.Unlock()
 	t.conn.EnableWriteCompression(t.options.CompressEnabled && int64(len(p)) >= t.options.CompressThreshold)
-	if err := t.conn.WriteMessage(t.opCode, p); err != nil {
+	opcode := t.opCode
+	if t.options.MirrorMessageType {
+		if latest := t.incomingType.Load(); latest != 0 {
+			opcode = int(latest)
+		}
+	}
+	if err := t.conn.WriteMessage(opcode, p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -192,3 +201,6 @@ func (t *websocketTransport) Close() error              { return t.conn.Close() 
 func (t *websocketTransport) RawTransport() interface{} { return t.Conn }
 
 var _ transport.Transport = (*websocketTransport)(nil)
+
+// Gorilla cannot resume reading after a failed read, even a timeout.
+func (*websocketTransport) TerminalReadError(err error) bool { return err != io.EOF }

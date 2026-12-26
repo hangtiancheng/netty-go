@@ -14,7 +14,7 @@ func main() {
 	header.Add("client-time", time.Now().String())
 
 	// create websocket instance
-	client := ws.NewWebsocket(ws.WithClientHeader(header))
+	client := ws.NewWebsocket(ws.WithMaxFrameSize(1<<20), ws.WithValidUTF8(), ws.WithClientHeader(header))
 
 	// setup OnOpen handler
 	client.OnOpen = func(conn ws.Conn) {
@@ -35,9 +35,11 @@ func main() {
 	fmt.Println("open websocket connection ...")
 
 	// connect to websocket server
-	if _, err := client.Open("ws://127.0.0.1:9527/ws"); nil != err {
+	defer client.Close()
+	conn, err := client.Open("ws://127.0.0.1:9527/ws")
+	if err != nil {
 		panic(err)
 	}
 
-	select {}
+	<-conn.Context().Done()
 }

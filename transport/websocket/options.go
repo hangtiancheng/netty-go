@@ -4,6 +4,7 @@ import (
 	"compress/flate"
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -26,7 +27,8 @@ var DefaultOptions = (&Options{
 type Options struct {
 	CertFile          string             `json:"certFile"`
 	KeyFile           string             `json:"keyFile"`
-	OpCode            int                `json:"opCode"` // TextMessage, BinaryMessage, or their bitwise OR.
+	OpCode            int                `json:"opCode"`            // TextMessage, BinaryMessage, or their bitwise OR.
+	MirrorMessageType bool               `json:"mirrorMessageType"` // For synchronous echoes, use the most recently received opcode.
 	Routers           []string           `json:"routers"`
 	CheckUTF8         bool               `json:"checkUTF8"`
 	MaxFrameSize      int64              `json:"maxFrameSize"` // Maximum incoming message size, including all fragments.
@@ -62,6 +64,15 @@ func (o *Options) apply() (*Options, error) {
 	if o.OpCode == 0 {
 		o.OpCode = websocket.TextMessage
 	}
+	if o.OpCode & ^(websocket.TextMessage|websocket.BinaryMessage) != 0 || o.MaxFrameSize < 0 || o.Backlog < 0 || o.CompressThreshold < 0 {
+		return nil, errors.New("invalid WebSocket limits or opcode")
+	}
+	if o.CompressEnabled && (o.CompressLevel < flate.HuffmanOnly || o.CompressLevel > flate.BestCompression) {
+		return nil, errors.New("invalid compression level")
+	}
+	o.Routers = slices.Clone(o.Routers)
+	o.Dialer.Subprotocols = slices.Clone(o.Dialer.Subprotocols)
+	o.Upgrader.Subprotocols = slices.Clone(o.Upgrader.Subprotocols)
 	if o.ServeMux == nil {
 		o.ServeMux = http.DefaultServeMux
 	}
@@ -99,6 +110,9 @@ type contextKey struct{}
 // WithOptions wraps the websocket options.
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
+		if option == nil {
+			return errors.New("nil websocket options")
+		}
 		applied, err := option.apply()
 		if err != nil {
 			return err

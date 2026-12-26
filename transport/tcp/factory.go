@@ -1,3 +1,4 @@
+// Package tcp provides TCP connections with optional read and write buffering.
 package tcp
 
 import (
@@ -105,3 +106,5 @@ func (t *tcpAcceptor) Close() error {
 	}
 	return nil
 }
+
+func (a *tcpAcceptor) Addr() net.Addr { return a.listener.Addr() }

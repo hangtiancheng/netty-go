@@ -1,3 +1,4 @@
+// Package format translates framed data into text or JSON objects.
 package format
 
 import (
@@ -9,7 +10,7 @@ import (
 	"github.com/hangtiancheng/netty-go/internal/utils"
 )
 
-// JSONCodec create a json codec
+// JSONCodec decodes objects into maps. Unknown-field checks only affect struct targets.
 func JSONCodec(useNumber bool, disAllowUnknownFields bool) codec.Codec {
 	return &jsonCodec{
 		useNumber:             useNumber,
@@ -44,14 +45,24 @@ func (j *jsonCodec) HandleRead(ctx netty.InboundContext, message netty.Message) 
 		jsonDecoder.DisallowUnknownFields()
 	}
 
-	for {
+	// Framed readers may have unread bytes beyond the decoder buffer.
+	framed := false
+	switch message.(type) {
+	case []byte, [][]byte, string, *io.LimitedReader, interface{ Len() int }:
+		framed = true
+	}
+	for first := true; ; first = false {
 		var object map[string]any
-		utils.Assert(jsonDecoder.Decode(&object))
+		err := jsonDecoder.Decode(&object)
+		if !first && err == io.EOF {
+			return
+		}
+		utils.Assert(err)
 		ctx.HandleRead(object)
 		if ch := ctx.Channel(); ch != nil && !ch.IsActive() {
 			return
 		}
-		if !hasBufferedJSON(jsonDecoder) {
+		if !framed && !hasBufferedJSON(jsonDecoder) {
 			return
 		}
 	}

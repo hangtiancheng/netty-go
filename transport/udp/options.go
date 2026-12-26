@@ -2,6 +2,7 @@ package udp
 
 import (
 	"context"
+	"errors"
 
 	"github.com/hangtiancheng/netty-go/transport"
 )
@@ -25,7 +26,11 @@ type contextKey struct{}
 // WithOptions to wrap the udp options
 func WithOptions(option *Options) transport.Option {
 	return func(options *transport.Options) error {
-		options.Context = context.WithValue(options.Context, contextKey{}, option)
+		if option == nil {
+			return errors.New("nil udp options")
+		}
+		config := *option
+		options.Context = context.WithValue(options.Context, contextKey{}, &config)
 		return nil
 	}
 }

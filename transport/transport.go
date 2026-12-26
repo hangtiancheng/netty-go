@@ -1,3 +1,4 @@
+// Package transport defines listener and connection contracts for stream and packet protocols.
 package transport
 
 import (
@@ -5,17 +6,6 @@ import (
 	"net"
 	"net/url"
 )
-
-// 传输层定义，一般按照传输协议可以简单分类为两种:
-//      1. 数据流模式    # 无数据边界(需要处理分包)
-//      2. 数据包模式    # 有数据边界(无须处理分包)
-// 常见的数据流模式传输层协议: TCP, KCP
-// 常见的数据包模式传输层协议: UDP, WebSocket
-//
-// Transport 提供了io.ReadWriter接口, 为了适应两种不同的传输层协议，在使用时会有细微差别
-//      数据流模式下: 按照传统的 FrameCodec -> MessageCodec 处理即可
-//      数据包模式下: FrameCodec 需要指定为 PacketCodec -> [FrameCodec -> MessageCodec]
-//
 
 // Addr alias to net.Addr
 type Addr = net.Addr
@@ -42,8 +32,15 @@ type Transport interface {
 	RawTransport() interface{}
 }
 
+// ReadErrorPolicy lets packet transports distinguish a message boundary
+// from a permanent connection failure. Streams default to retryable timeouts.
+type ReadErrorPolicy interface {
+	TerminalReadError(error) bool
+}
+
 // Acceptor defines transport acceptor
 type Acceptor interface {
+	Addr() net.Addr
 	Accept() (Transport, error)
 	Close() error
 }
@@ -67,6 +64,8 @@ type Schemes []string
 // FixScheme to fix scheme
 func (ss Schemes) FixScheme(u *url.URL) error {
 	switch {
+	case u == nil || len(ss) == 0:
+		return fmt.Errorf("missing URL or transport schemes")
 	case "" == u.Scheme:
 		u.Scheme = ss[0]
 	case !ss.Valid(u.Scheme):

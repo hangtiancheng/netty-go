@@ -1,3 +1,4 @@
+// Package quick adapts a single QUIC stream to net.Conn.
 package quick
 
 import (

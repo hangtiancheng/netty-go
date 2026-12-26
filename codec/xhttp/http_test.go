@@ -1,10 +1,12 @@
 package xhttp
 
 import (
-	"bytes"
+	"bufio"
+	"context"
 	"io"
+	"net"
 	"net/http"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,69 +14,92 @@ import (
 )
 
 func TestServerCodec(t *testing.T) {
-
-	var wg = sync.WaitGroup{}
-
-	var httpMessage = []byte("hello netty-go")
-
-	httpMux := http.NewServeMux()
-	httpMux.HandleFunc("/test", func(writer http.ResponseWriter, request *http.Request) {
-		writer.Write(httpMessage)
-	})
-
-	var childInitializer = func(channel netty.Channel) {
-		channel.Pipeline().
-			AddLast(ServerCodec()).
-			AddLast(Handler(httpMux))
+	finished := make(chan context.Context, 2)
+	received := make(chan string, 1)
+	bs := netty.NewBootstrap(netty.WithChildInitializer(func(ch netty.Channel) {
+		ch.Pipeline().AddLast(ServerCodec(), Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			finished <- r.Context()
+			_, _ = w.Write(append([]byte("hello "), body...))
+		})))
+	}), netty.WithClientInitializer(func(ch netty.Channel) {
+		ch.Pipeline().AddLast(ClientCodec(), netty.InboundHandlerFunc(func(ctx netty.InboundContext, m netty.Message) {
+			data, err := io.ReadAll(m.(*http.Response).Body)
+			if err != nil {
+				t.Error(err)
+			}
+			received <- string(data)
+		}))
+	}))
+	defer bs.Shutdown()
+	l := bs.Listen("127.0.0.1:0")
+	if err := l.Acquire(); err != nil {
+		t.Fatal(err)
 	}
-
-	var clientInitializer = func(channel netty.Channel) {
-		channel.Pipeline().
-			AddLast(ClientCodec()).
-			AddLast(netty.ActiveHandlerFunc(func(ctx netty.ActiveContext) {
-				ctx.HandleActive()
-			})).
-			AddLast(netty.InboundHandlerFunc(func(ctx netty.InboundContext, message netty.Message) {
-				defer wg.Done()
-				response := message.(*http.Response)
-				respBytes, err := io.ReadAll(response.Body)
-				if nil != err {
-					t.Fatal(err)
-				}
-
-				if !bytes.Equal(httpMessage, respBytes) {
-					t.Fatal(httpMessage, "!=", respBytes)
-				}
-				ctx.HandleRead(message)
-			})).
-			AddLast(netty.ExceptionHandlerFunc(func(ctx netty.ExceptionContext, ex netty.Exception) {
-				ctx.Close(ex)
-			}))
+	stopped := make(chan error, 1)
+	l.Async(func(err error) { stopped <- err })
+	addr := l.Addr().String()
+	ch, err := bs.Connect(addr)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	var bootstrap = netty.NewBootstrap(netty.WithChildInitializer(childInitializer), netty.WithClientInitializer(clientInitializer))
-
-	bootstrap.Listen("127.0.0.1:9526").Async(func(err error) {
-		if nil != err && netty.ErrServerClosed != err {
-			t.Fatal(err)
+	req, err := http.NewRequest("POST", "http://"+addr+"/", strings.NewReader("netty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.Write(req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-received:
+		if got != "hello netty" {
+			t.Fatal(got)
 		}
-	})
-
-	wg.Add(1)
-
-	time.Sleep(time.Second * 2)
-	channel, err := bootstrap.Connect("127.0.0.1:9526")
-	if nil != err {
+	case err := <-stopped:
 		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing response")
+	}
+	select {
+	case reqCtx := <-finished:
+		select {
+		case <-reqCtx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("request context leaked")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request context leaked")
 	}
 
-	request, err := http.NewRequest("GET", "http://127.0.0.1:9526/test", nil)
-	if nil != err {
+	c, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	channel.Write(request)
-
-	wg.Wait()
-	bootstrap.Shutdown()
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = io.WriteString(c, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(c)
+	interim, err := http.ReadResponse(r, nil)
+	if err != nil || interim.StatusCode != 100 {
+		t.Fatalf("interim %v %v", interim, err)
+	}
+	if _, err := io.WriteString(c, "Go"); err != nil {
+		t.Fatal(err)
+	}
+	final, err := http.ReadResponse(r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer final.Body.Close()
+	data, err := io.ReadAll(final.Body)
+	if err != nil || string(data) != "hello Go" {
+		t.Fatalf("%q %v", data, err)
+	}
 }

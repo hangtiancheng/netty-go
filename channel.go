@@ -16,10 +16,10 @@ import (
 	"github.com/hangtiancheng/netty-go/transport"
 )
 
-// ErrAsyncNoSpace is returned when an write queue full if not writeForever flags.
+// ErrAsyncNoSpace indicates that a nonblocking write queue is full.
 var ErrAsyncNoSpace = errors.New("async write queue is full")
 
-// Channel is defines a server-side-channel & client-side-channel
+// Channel owns one connection, its pipeline and its lifetime context.
 type Channel interface {
 	// ID channel id
 	ID() int64
@@ -36,10 +36,10 @@ type Channel interface {
 	// IsActive return true if the Channel is active and so connected
 	IsActive() bool
 
-	// Writev to write [][]byte for optimize syscall
+	// Writev sends raw buffers without invoking outbound handlers.
 	Writev([][]byte) (int64, error)
 
-	// Write1 to write []byte to channel
+	// Write1 sends a raw buffer without invoking outbound handlers.
 	Write1(p []byte) (n int, err error)
 
 	// CtxWrite1 channels with asynchronous write enabled, writes will block until the write is successfully sent to the queue or times out.
@@ -51,7 +51,7 @@ type Channel interface {
 	CtxWritev(ctx context.Context, pv [][]byte) (n int64, err error)
 
 	// ReadFrom reads data from r until EOF or error.
-	// The return value n is the number of bytes read.
+	// The return value n counts bytes written or accepted by the queue.
 	ReadFrom(r io.Reader) (n int64, err error)
 
 	// Writer return the channel writer.
@@ -82,7 +82,7 @@ type Channel interface {
 	serveChannel()
 }
 
-// NewChannel create a ChannelFactory
+// NewChannel returns a synchronous channel factory.
 func NewChannel() ChannelFactory {
 	return func(id int64, ctx context.Context, pipeline Pipeline, transport transport.Transport, executor Executor) Channel {
 		return newChannelWith(ctx, pipeline, transport, executor, id, 0, false)
@@ -303,12 +303,12 @@ func (c *channel) notifySpace() {
 	}
 }
 
-// Writev to write [][]byte for optimize syscall
+// Writev sends raw buffers without invoking outbound handlers.
 func (c *channel) Writev(p [][]byte) (int64, error) {
 	return c.CtxWritev(context.Background(), p)
 }
 
-// Write1 to write []byte to channel
+// Write1 sends a raw buffer without invoking outbound handlers.
 func (c *channel) Write1(p []byte) (n int, err error) {
 	return c.CtxWrite1(context.Background(), p)
 }
@@ -395,25 +395,27 @@ func (c *channel) syncWrite(ctx context.Context, expected int64, write func() (i
 }
 
 // ReadFrom reads data from r until EOF or error.
-// The return value n is the number of bytes read.
+// The return value n counts bytes written or accepted by the queue.
 func (c *channel) ReadFrom(r io.Reader) (n int64, err error) {
 	if err := c.writeError(); err != nil {
 		return 0, err
 	}
 
 	const MinRead = 1024
+	empty := 0
 
 	for {
 		dataBuff := bufferpool.Get(MinRead)
 
 		rn, rerr := r.Read(dataBuff)
-		if rn < 0 {
+		if rn < 0 || rn > len(dataBuff) {
 			bufferpool.Put(dataBuff)
-			panic("reader returned negative count from Read")
+			panic("reader returned invalid count from Read")
 		}
-		n += int64(rn)
 		if rn > 0 {
+			empty = 0
 			wn, werr := c.write1(context.Background(), dataBuff[:rn], false)
+			n += int64(wn)
 			// Async writes own the buffer only after a successful enqueue.
 			if c.writeQueue == nil || werr != nil {
 				bufferpool.Put(dataBuff)
@@ -426,6 +428,10 @@ func (c *channel) ReadFrom(r io.Reader) (n int64, err error) {
 			}
 		} else {
 			bufferpool.Put(dataBuff)
+			empty++
+			if empty >= 100 && rerr == nil {
+				return n, io.ErrNoProgress
+			}
 		}
 
 		if rerr != nil {
@@ -530,7 +536,7 @@ func (c *channel) asyncWritev(ctx context.Context, p [][]byte) (int64, error) {
 func (c *channel) IsActive() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.closeErr == nil
+	return c.closeErr == nil && c.ctx.Err() == nil
 }
 
 // Transport get transport of channel
@@ -632,20 +638,29 @@ func (c *channel) activate() {
 // after an exception handler consumes an EOF from a decoder.
 type inboundTransport struct {
 	transport.Transport
-	ended atomic.Bool
+	terminal atomic.Pointer[error]
 }
 
 func (r *inboundTransport) Read(p []byte) (int, error) {
 	n, err := r.Transport.Read(p)
-	if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)) {
-		r.ended.Store(true)
+	if err != nil && terminalRead(r.Transport, err) {
+		failure := err
+		r.terminal.Store(&failure)
 	}
 	return n, err
 }
 
+func terminalRead(tr transport.Transport, err error) bool {
+	if policy, ok := tr.(transport.ReadErrorPolicy); ok {
+		return policy.TerminalReadError(err)
+	}
+	var ne net.Error
+	return !errors.As(err, &ne) || !ne.Timeout()
+}
+
 // EndPacket marks a consumed message boundary. Any subsequent EOF from
 // decoding the packet belongs to the buffered message, not the connection.
-func (r *inboundTransport) EndPacket() { r.ended.Store(false) }
+func (r *inboundTransport) EndPacket() { r.terminal.Store(nil) }
 
 // readLoop reading message of channel
 func (c *channel) readLoop(done func()) {
@@ -670,13 +685,16 @@ func (c *channel) readLoop(done func()) {
 			c.Close(context.Cause(c.ctx))
 			return
 		default:
-			input.ended.Store(false)
+			input.terminal.Store(nil)
 			err := c.invokeMethod(func() {
 				c.pipeline.FireChannelRead(input)
 			})
 			// An exception handler may log and consume an EOF. Retrying it
 			// on a closed stream would otherwise spin indefinitely.
-			if err != nil && input.ended.Load() {
+			if terminal := input.terminal.Load(); terminal != nil {
+				if err == nil {
+					err = *terminal
+				}
 				c.Close(err)
 				return
 			}

@@ -10,7 +10,7 @@ import (
 func main() {
 
 	// create websocket instance
-	server := ws.NewWebsocket()
+	server := ws.NewWebsocket(ws.WithMaxFrameSize(1<<20), ws.WithValidUTF8())
 
 	// setup OnOpen handler
 	server.OnOpen = func(conn ws.Conn) {
@@ -34,7 +34,7 @@ func main() {
 	http.Handle("/ws", server)
 
 	// listen http server
-	if err := http.ListenAndServe(":9527", nil); nil != err {
+	if err := http.ListenAndServe("127.0.0.1:9527", nil); nil != err {
 		panic(err)
 	}
 }

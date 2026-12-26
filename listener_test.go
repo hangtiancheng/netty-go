@@ -107,3 +107,19 @@ func TestShutdownWithSeparateChannelContext(t *testing.T) {
 		t.Fatal("channel ignores shutdown")
 	}
 }
+
+func TestDuplicateListener(t *testing.T) {
+	bs := NewBootstrap()
+	defer bs.Shutdown()
+	const addr = "127.0.0.1:0"
+	first := bs.Listen(addr)
+	if err := bs.Listen(addr).Sync(); err == nil {
+		t.Fatal("duplicate listener accepted")
+	}
+	if err := first.Acquire(); err != nil {
+		t.Fatal(err)
+	}
+	if first.Addr().(*net.TCPAddr).Port == 0 {
+		t.Fatal("missing bound port")
+	}
+}

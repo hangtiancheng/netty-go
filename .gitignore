@@ -12,6 +12,6 @@
 *.out
 
 # Autobahn test artifacts (ws/autobahn)
-/ws/autobahn/bin/
 /ws/autobahn/report/
 .DS_Store
+/node_modules/

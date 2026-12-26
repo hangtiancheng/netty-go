@@ -1,3 +1,4 @@
+// Package quic provides one bidirectional stream per QUIC connection.
 package quic
 
 import (
@@ -78,3 +79,5 @@ func (q *quicAcceptor) Accept() (transport.Transport, error) {
 func (q *quicAcceptor) Close() error {
 	return q.listener.Close()
 }
+
+func (a *quicAcceptor) Addr() net.Addr { return a.listener.Addr() }

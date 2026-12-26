@@ -2,9 +2,10 @@ package xhttp
 
 import (
 	"bufio"
-	"fmt"
+	"context"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/internal/utils"
@@ -21,10 +22,26 @@ func (*requestCodec) HandleRead(ctx netty.InboundContext, message netty.Message)
 		for {
 			request, err := http.ReadRequest(bufReader)
 			utils.Assert(err)
-			request = request.WithContext(ctx.Channel().Context())
+			if strings.EqualFold(request.Header.Get("Expect"), "100-continue") && request.ProtoAtLeast(1, 1) && request.ContentLength != 0 {
+				_, err := io.WriteString(ctx.Channel().Writer(), "HTTP/1.1 100 Continue\r\n\r\n")
+				utils.Assert(err)
+			}
+			requestCtx, cancel := context.WithCancel(ctx.Channel().Context())
+			request = request.WithContext(requestCtx)
 			request.RemoteAddr = ctx.Channel().RemoteAddr()
 			body := request.Body
-			ctx.HandleRead(request)
+			func() {
+				defer cancel()
+				defer func() {
+					if request.MultipartForm != nil {
+						_ = request.MultipartForm.RemoveAll()
+					}
+				}()
+				ctx.HandleRead(request)
+			}()
+			if !ctx.Channel().IsActive() {
+				return
+			}
 			// Drain unread request data before parsing the next request.
 			if !request.Close {
 				utils.Assert(body.Close())
@@ -32,7 +49,7 @@ func (*requestCodec) HandleRead(ctx netty.InboundContext, message netty.Message)
 			// Close indicates whether to close the connection after
 			// replying to this request
 			if request.Close {
-				ctx.Close(fmt.Errorf("request mark closed"))
+				ctx.Close(nil)
 				return
 			}
 		}

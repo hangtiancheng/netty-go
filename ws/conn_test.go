@@ -160,3 +160,32 @@ func TestUserdataCanChangeTypeAndClear(t *testing.T) {
 		}
 	}
 }
+
+func TestEchoMode(t *testing.T) {
+	engine := NewWebsocket(WithEchoMode(), WithValidUTF8())
+	defer engine.Close()
+	engine.OnData = func(c Conn, b []byte) {
+		if err := c.Write(b); err != nil {
+			t.Error(err)
+		}
+	}
+	server := httptest.NewServer(engine)
+	defer server.Close()
+	c, _, err := gorilla.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for _, typ := range []int{gorilla.BinaryMessage, gorilla.TextMessage, gorilla.BinaryMessage} {
+		for _, msg := range [][]byte{nil, []byte("echo")} {
+			if err := c.WriteMessage(typ, msg); err != nil {
+				t.Fatal(err)
+			}
+			got, data, err := c.ReadMessage()
+			if err != nil || got != typ || !bytes.Equal(data, msg) {
+				t.Fatalf("type %v data %q err %v", got, data, err)
+			}
+		}
+	}
+}

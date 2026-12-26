@@ -1,3 +1,4 @@
+// Package ws provides callback-based WebSocket clients, servers and HTTP upgrades.
 package ws
 
 import (
@@ -24,7 +25,7 @@ type Websocket struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	closed    atomic.Bool
-	listeners sync.Map // map<url , netty.Listener>
+	listeners sync.Map // listeners owned by this instance
 	upgrader  websocket.HTTPUpgrader
 
 	OnOpen  OnOpenFunc
@@ -59,7 +60,7 @@ func (ws *Websocket) Open(addr string) (conn Conn, err error) {
 		})
 
 		if nil == conn {
-			err = fmt.Errorf("not found `Conn` Handler in pipleine")
+			err = fmt.Errorf("connection handler missing from pipeline")
 			channel.Close(err)
 		}
 
@@ -74,12 +75,11 @@ func (ws *Websocket) Listen(addr string) error {
 	}
 	// create listener
 	listener := ws.engine.Listen(addr, transport.WithAttachment(ws), transport.WithContext(ws.ctx), websocket.WithOptions(ws.options))
-	ws.listeners.Store(addr, listener)
+	ws.listeners.Store(listener, listener)
 
 	defer func() {
-		if _, loaded := ws.listeners.LoadAndDelete(addr); loaded {
-			_ = listener.Close()
-		}
+		ws.listeners.Delete(listener)
+		_ = listener.Close()
 	}()
 
 	// listen connections
@@ -137,7 +137,7 @@ func (ws *Websocket) UpgradeHTTP(writer http.ResponseWriter, request *http.Reque
 	})
 
 	if nil == conn {
-		err = fmt.Errorf("not found `Conn` Handler in pipleine")
+		err = fmt.Errorf("connection handler missing from pipeline")
 		channel.Close(err)
 	}
 	return

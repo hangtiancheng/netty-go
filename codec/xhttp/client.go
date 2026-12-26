@@ -78,7 +78,13 @@ func (c *clientCodec) HandleRead(ctx netty.InboundContext, message netty.Message
 		ctx.HandleRead(response)
 		// Consume unread data before parsing bytes prefetched by bufio.
 		utils.Assert(response.Body.Close())
-		if response.Close || reader.Buffered() == 0 {
+		if response.Close {
+			if ctx.Channel() != nil {
+				ctx.Close(nil)
+			}
+			return
+		}
+		if reader.Buffered() == 0 {
 			return
 		}
 	}

@@ -19,7 +19,7 @@ func TestPerMessageDeflateInterop(t *testing.T) {
 		}
 	}
 	for range 3 {
-		want := bytes.Repeat([]byte("hello-compress-中文"), 1000)
+		want := bytes.Repeat([]byte("hello-compress-\u2605\u20ac"), 1000)
 		if _, err := client.Write(want); err != nil {
 			t.Fatal(err)
 		}

@@ -1,3 +1,4 @@
+// Package tls wraps TCP connections with TLS using the tcp, tcp4 and tcp6 schemes.
 package tls
 
 import (
@@ -79,3 +80,5 @@ func (t *tlsAcceptor) Accept() (transport.Transport, error) {
 func (t *tlsAcceptor) Close() error {
 	return t.listener.Close()
 }
+
+func (a *tlsAcceptor) Addr() net.Addr { return a.listener.Addr() }

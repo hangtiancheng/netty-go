@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"fmt"
-	"time"
+	"log"
 
 	"github.com/hangtiancheng/netty-go"
 	"github.com/hangtiancheng/netty-go/codec/format"
@@ -31,15 +31,22 @@ func main() {
 	// new bootstrap
 	var bootstrap = netty.NewBootstrap(netty.WithChildInitializer(childInitializer), netty.WithClientInitializer(clientInitializer))
 
-	// connect to the server after 1 second
-	time.AfterFunc(time.Second, func() {
-		if _, err := bootstrap.Connect("127.0.0.1:6565"); nil != err {
-			panic(err)
+	defer bootstrap.Shutdown()
+	listener := bootstrap.Listen("127.0.0.1:6565")
+	if err := listener.Acquire(); err != nil {
+		log.Fatal(err)
+	}
+	listener.Async(func(err error) {
+		if err != nil && err != netty.ErrServerClosed {
+			log.Fatal(err)
 		}
 	})
+	client, err := bootstrap.Connect(listener.Addr().String())
+	if err != nil {
+		log.Fatal(err)
+	}
+	<-client.Context().Done()
 
-	// setup bootstrap & startup server.
-	bootstrap.Listen("0.0.0.0:6565").Sync()
 }
 
 type EchoHandler struct {

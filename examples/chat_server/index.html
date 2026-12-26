@@ -1,75 +1,93 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <title>WebSocket Chat</title>
-      <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlJlYWN0LWJsdWUgaXRhbGljIEgiPgogIDxwYXRoIGZpbGw9IiM2MURBRkIiIGQ9IgogICAgTSA4NyA3MgogICAgQyA5NiA2NSAxMTIgNTkgMTIzIDU2CiAgICBRIDEyNyA1NSAxMjUgNTkKICAgIEMgMTE1IDc3IDEwNiA5OSAxMDAgMTIxCiAgICBDIDExNyAxMTYgMTM1IDExMiAxNTUgMTA4CiAgICBDIDE2MSA5MSAxNjggNzIgMTc1IDU4CiAgICBDIDE4NCA1MiAxOTcgNDYgMjA5IDQyCiAgICBRIDIxNCA0MCAyMTIgNDUKICAgIEMgMjAxIDY0IDE5MyA4MyAxODcgMTAyCiAgICBDIDE5OCAxMDEgMjA5IDEwMCAyMjAgMTAwCiAgICBRIDIyNSAxMDAgMjIxIDEwMwogICAgTCAyMDYgMTE0CiAgICBDIDIwMSAxMTggMTk3IDExOSAxOTAgMTIwCiAgICBMIDE4MCAxMjIKICAgIEMgMTcxIDE0OSAxNjYgMTcwIDE2MCAxOTMKICAgIFEgMTU5IDE5NyAxNTUgMTk5CiAgICBMIDEzMyAyMDgKICAgIFEgMTI5IDIxMCAxMzAgMjA1CiAgICBDIDEzNCAxODAgMTQwIDE1NiAxNDcgMTMwCiAgICBDIDEyOCAxMzQgMTA5IDEzOSA5MiAxNDUKICAgIEMgODcgMTU5IDgyIDE3NyA3NyAxOTMKICAgIFEgNzYgMTk4IDcyIDIwMAogICAgTCA1MSAyMTIKICAgIFEgNDYgMjE1IDQ3IDIxMAogICAgQyA1MSAxODkgNTUgMTc1IDYwIDE1NQogICAgTCAzOCAxNjMKICAgIFEgMzQgMTY0IDM2IDE2MAogICAgTCA0NCAxNDUKICAgIFEgNDcgMTQwIDUzIDEzNwogICAgTCA3MCAxMzAKICAgIEMgNzUgMTA5IDgxIDkxIDg3IDcyCiAgICBaIi8+Cjwvc3ZnPgo=" media="(prefers-color-scheme: light)" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlJlYWN0LWJsdWUgaXRhbGljIEggb24gYSBkYXJrIHRpbGUiPgogIDxyZWN0IHg9IjYiIHk9IjYiIHdpZHRoPSIyNDQiIGhlaWdodD0iMjQ0IiByeD0iNTUiIGZpbGw9IiMxMDFBMkEiLz4KICA8cGF0aCBmaWxsPSIjNjFEQUZCIiBkPSIKICAgIE0gODcgNzIKICAgIEMgOTYgNjUgMTEyIDU5IDEyMyA1NgogICAgUSAxMjcgNTUgMTI1IDU5CiAgICBDIDExNSA3NyAxMDYgOTkgMTAwIDEyMQogICAgQyAxMTcgMTE2IDEzNSAxMTIgMTU1IDEwOAogICAgQyAxNjEgOTEgMTY4IDcyIDE3NSA1OAogICAgQyAxODQgNTIgMTk3IDQ2IDIwOSA0MgogICAgUSAyMTQgNDAgMjEyIDQ1CiAgICBDIDIwMSA2NCAxOTMgODMgMTg3IDEwMgogICAgQyAxOTggMTAxIDIwOSAxMDAgMjIwIDEwMAogICAgUSAyMjUgMTAwIDIyMSAxMDMKICAgIEwgMjA2IDExNAogICAgQyAyMDEgMTE4IDE5NyAxMTkgMTkwIDEyMAogICAgTCAxODAgMTIyCiAgICBDIDE3MSAxNDkgMTY2IDE3MCAxNjAgMTkzCiAgICBRIDE1OSAxOTcgMTU1IDE5OQogICAgTCAxMzMgMjA4CiAgICBRIDEyOSAyMTAgMTMwIDIwNQogICAgQyAxMzQgMTgwIDE0MCAxNTYgMTQ3IDEzMAogICAgQyAxMjggMTM0IDEwOSAxMzkgOTIgMTQ1CiAgICBDIDg3IDE1OSA4MiAxNzcgNzcgMTkzCiAgICBRIDc2IDE5OCA3MiAyMDAKICAgIEwgNTEgMjEyCiAgICBRIDQ2IDIxNSA0NyAyMTAKICAgIEMgNTEgMTg5IDU1IDE3NSA2MCAxNTUKICAgIEwgMzggMTYzCiAgICBRIDM0IDE2NCAzNiAxNjAKICAgIEwgNDQgMTQ1CiAgICBRIDQ3IDE0MCA1MyAxMzcKICAgIEwgNzAgMTMwCiAgICBDIDc1IDEwOSA4MSA5MSA4NyA3MgogICAgWiIvPgo8L3N2Zz4K" media="(prefers-color-scheme: dark)" />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <title>Netty Go Chat</title>
+    <link rel="stylesheet" href="/chat.css">
   </head>
-  <body>
-    <script type="text/javascript">
-      var socket;
-      if (!window.WebSocket) {
-        window.WebSocket = window.MozWebSocket;
-      }
-      if (window.WebSocket) {
-        socket = new WebSocket("ws://127.0.0.1:8080/chat");
-        socket.onmessage = function (event) {
-          var cmd = JSON.parse(event.data);
-          var ta = document.getElementById("responseText");
-          ta.value = ta.value + "\n" + (cmd.name + ": " + cmd.message);
-        };
-        socket.onopen = function (event) {
-          var ta = document.getElementById("responseText");
-          ta.value = "connection open!";
-        };
-        socket.onclose = function (event) {
-          var ta = document.getElementById("responseText");
-          ta.value = ta.value + "connection closed!";
-        };
-      } else {
-        alert("Your browser does not support WebSocket!");
-      }
-
-      function send(name, message) {
-        if (!window.WebSocket) {
-          return;
+  <body class="bg-slate-100 text-blue-950">
+    <main class="mx-auto flex h-dvh max-w-2xl flex-col bg-white shadow-xs">
+      <header class="flex items-center gap-3 border-b border-slate-200 p-4 sm:px-6">
+        <svg aria-hidden="true" viewBox="0 0 40 40" class="size-10 fill-blue-800">
+          <path d="M2 11Q2 4 9 4H31Q38 4 38 11V24Q38 31 31 31H16L6 38V30Q2 29 2 24Z"/>
+          <path d="M11 18H15L18 11L22 24L25 18H29" fill="none" stroke="white" stroke-width="2.5" stroke-linejoin="round"/>
+        </svg>
+        <div class="flex-1">
+          <h1 class="text-lg font-bold">Netty Go Chat</h1>
+          <p id="status" role="status" class="text-sm text-slate-600">Connecting...</p>
+        </div>
+        <button id="clear" class="min-h-11 px-2 text-sm text-blue-800">Clear chat</button>
+      </header>
+      <section id="history" aria-label="Chat history" class="flex-1 overflow-y-auto px-4 sm:px-6">
+        <ol role="log" class="space-y-4 py-5 empty:hidden"></ol>
+        <p id="empty" class="mt-16 text-center text-slate-600">No messages yet. Say hello!</p>
+      </section>
+      <form class="grid grid-cols-[1fr_auto] gap-3 border-t border-slate-200 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+        <label class="col-span-2 flex items-center gap-3 text-sm text-slate-600">Nickname
+          <input id="nickname" required maxlength="24" autocomplete="nickname" value="Guest" class="min-h-11 min-w-0 flex-1 rounded-lg bg-slate-100 px-3 text-base text-blue-950">
+        </label>
+        <input id="message" aria-label="Message" required maxlength="2000" autocomplete="off" placeholder="Type a message..." class="min-h-12 min-w-0 rounded-lg border border-slate-300 px-3">
+        <button id="send" disabled class="rounded-lg bg-blue-800 px-5 font-semibold text-white disabled:opacity-50">Send</button>
+        <button id="retry" hidden type="button" class="col-span-2 min-h-11 text-blue-800">Reconnect</button>
+      </form>
+    </main>
+    <script>
+      const find = id => document.getElementById(id)
+      const log = document.querySelector('ol')
+      const historyBox = find('history')
+      const nameField = find('nickname')
+      const input = find('message')
+      let socket
+      function connect() {
+        find('retry').hidden = true
+        find('status').textContent = 'Connecting...'
+        socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/chat')
+        socket.onopen = () => {
+          find('status').textContent = 'Connected'
+          find('send').disabled = false
         }
-        if (socket.readyState == WebSocket.OPEN) {
-          socket.send(JSON.stringify({ name: name, message: message }));
-        } else {
-          alert("Connection is not open!");
+        socket.onclose = () => {
+          find('send').disabled = true
+          find('status').textContent = 'Disconnected'
+          find('retry').hidden = false
+        }
+        socket.onmessage = event => {
+          const { name, message } = JSON.parse(event.data)
+          const follow = historyBox.scrollHeight - historyBox.scrollTop - historyBox.clientHeight < 60
+          const row = document.createElement('li')
+          const sender = document.createElement('strong')
+          sender.className = 'text-sm text-blue-800 wrap-anywhere'
+          sender.textContent = name
+          const time = document.createElement('time')
+          time.className = 'ml-3 font-mono text-xs text-slate-500'
+          time.textContent = new Date().toLocaleTimeString('en', {hour: '2-digit', minute: '2-digit'})
+          const body = document.createElement('p')
+          body.className = 'mt-1 w-fit max-w-full whitespace-pre-wrap rounded-xl rounded-tl-none bg-blue-50 px-3 py-2 wrap-anywhere'
+          body.textContent = message
+          row.append(sender, time, body)
+          find('empty').hidden = true
+          log.append(row)
+          if (log.children.length > 200) log.firstChild.remove()
+          if (follow) historyBox.scrollTop = historyBox.scrollHeight
         }
       }
+      find('retry').onclick = connect
+      find('clear').onclick = () => {
+        log.replaceChildren()
+        find('empty').hidden = false
+      }
+      document.querySelector('form').onsubmit = event => {
+        event.preventDefault()
+        if (socket.readyState !== WebSocket.OPEN) return
+        const name = nameField.value.trim()
+        const message = input.value.trim()
+        if (!name || !message) return (!name ? nameField : input).focus()
+        socket.send(JSON.stringify({ name, message }))
+        input.value = ''
+        input.focus()
+      }
+      connect()
     </script>
-    <form onsubmit="return false;">
-      <h3>WebSocket Chatroom:</h3>
-      <textarea
-        id="responseText"
-        style="width: 500px; height: 300px"
-      ></textarea>
-      <br />
-      <input type="text" name="name" style="width: 100px" value="Rob" />
-      <input
-        type="text"
-        name="message"
-        style="width: 300px"
-        value="Hello WebSocket"
-      />
-      <input
-        type="button"
-        value="Send"
-        onclick="send(this.form.name.value, this.form.message.value)"
-      />
-      <input
-        type="button"
-        onclick="
-          javascript: document.getElementById('responseText').value = '';
-        "
-        value="Clear"
-      />
-    </form>
-    <br />
-    <br />
   </body>
 </html>

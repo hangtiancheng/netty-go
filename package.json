@@ -1,0 +1,53 @@
+{
+  "name": "netty-go",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Developer commands and embedded chat styles for the netty-go networking library",
+  "license": "MIT",
+  "author": "hangtiancheng",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hangtiancheng/netty-go.git"
+  },
+  "homepage": "https://github.com/hangtiancheng/netty-go#readme",
+  "bugs": {
+    "url": "https://github.com/hangtiancheng/netty-go/issues"
+  },
+  "keywords": [
+    "go",
+    "networking",
+    "websocket",
+    "tailwindcss"
+  ],
+  "engines": {
+    "node": ">=22.18.0",
+    "pnpm": "12.x"
+  },
+  "scripts": {
+    "start": "make chat",
+    "dev": "pnpm start",
+    "css": "tailwindcss -i examples/chat_server/input.css -o examples/chat_server/chat.css --minify",
+    "css:watch": "pnpm run css --watch",
+    "build": "pnpm run css && make build",
+    "test": "make test",
+    "test:race": "make race",
+    "coverage": "make coverage",
+    "lint": "make lint && pnpm typecheck",
+    "format": "make fmt",
+    "fmt": "pnpm run format",
+    "css:check": "node scripts/check-css.ts",
+    "check": "make check && pnpm typecheck && pnpm run css:check",
+    "ci": "pnpm run check && make race",
+    "typecheck": "tsc --noEmit",
+    "autobahn:server": "node scripts/autobahn.ts server",
+    "autobahn:client": "node scripts/autobahn.ts client"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "tailwindcss": "^4.1.0",
+    "@types/node": "^22.18.0",
+    "typescript": "~5.9.3"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "type": "module"
+}
