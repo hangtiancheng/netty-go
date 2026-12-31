@@ -1,0 +1,48 @@
+{
+  "name": "netty-go",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Developer commands for the netty-go networking library",
+  "license": "MIT",
+  "author": "hangtiancheng",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hangtiancheng/netty-go.git"
+  },
+  "homepage": "https://github.com/hangtiancheng/netty-go#readme",
+  "bugs": {
+    "url": "https://github.com/hangtiancheng/netty-go/issues"
+  },
+  "keywords": [
+    "go",
+    "networking",
+    "websocket",
+    "tailwindcss"
+  ],
+  "engines": {
+    "node": ">=24",
+    "pnpm": ">=12"
+  },
+  "scripts": {
+    "start": "make chat",
+    "dev": "pnpm start",
+    "build": "make build",
+    "test": "make test",
+    "test:race": "make race",
+    "coverage": "make coverage",
+    "lint": "make lint && pnpm typecheck",
+    "format": "make fmt",
+    "fmt": "pnpm format",
+    "check": "make check && pnpm typecheck",
+    "ci": "pnpm check && make race",
+    "typecheck": "tsc --noEmit",
+    "autobahn:server": "node scripts/autobahn.ts server",
+    "autobahn:client": "node scripts/autobahn.ts client"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "~5.9.3"
+  },
+  "packageManager": "pnpm@12.31.0",
+  "type": "module"
+}
